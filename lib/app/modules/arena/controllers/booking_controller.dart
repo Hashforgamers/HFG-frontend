@@ -1,8 +1,9 @@
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
 import 'package:hash/core/service_locator.dart';
 
-class BookingController extends GetxController {
+class BookingController extends GetxController with WidgetsBindingObserver {
   final isLoading = false.obs;
   final slots = <Map<String, dynamic>>[].obs; // Holds fetched slots
   final userBookings = <Map<String, dynamic>>[].obs; // Holds user bookings
@@ -15,7 +16,20 @@ class BookingController extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    WidgetsBinding.instance.addObserver(this);
     fetchUserBookings(); // Fetch bookings directly
+  }
+
+  @override
+  void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.onClose();
+  }
+
+  /// Catches a missed booking_delayed push.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) fetchUserBookings(silent: true);
   }
 
   /// Clear all selected slots
@@ -217,17 +231,28 @@ class BookingController extends GetxController {
     }
   }
 
-  /// Fetch bookings for the current user
-  Future<void> fetchUserBookings() async {
-    _setLoading(true);
+  /// Last delay push time; later fetches reuse it so a racing resume refetch
+  /// can't bring back the server's cached pre-delay list.
+  String? _cacheBust;
+
+  /// Fetch bookings for the current user.
+  /// [silent] refreshes in the background: no loader, and the list is kept
+  /// if the call fails. [cacheBust] skips the server cache after a push.
+  Future<void> fetchUserBookings({
+    bool silent = false,
+    String? cacheBust,
+  }) async {
+    if (cacheBust != null) _cacheBust = cacheBust;
+    if (!silent) _setLoading(true);
     try {
-      final bookings = await _remoteRepo.fetchUserBookings();
+      final bookings =
+          await _remoteRepo.fetchUserBookings(cacheBust: _cacheBust);
       userBookings.assignAll(bookings);
     } catch (e) {
       _logError('Error fetching bookings: $e');
-      userBookings.clear();
+      if (!silent) userBookings.clear();
     } finally {
-      _setLoading(false);
+      if (!silent) _setLoading(false);
     }
   }
 
