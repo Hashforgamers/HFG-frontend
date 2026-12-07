@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/home/controllers/home_controller.dart';
 import 'package:in_app_review/in_app_review.dart';
 import 'package:intl/intl.dart';
+import 'package:hash/app/modules/arena/booking_times.dart';
 import 'package:hash/app/modules/arena/controllers/booking_controller.dart';
 import 'package:hash/app/modules/arena/views/past_booking_screen_detail.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -54,15 +55,6 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
   void dispose() {
     _tabController.dispose();
     super.dispose();
-  }
-
-  String _fmt(String? t) {
-    if (t == null) return 'N/A';
-    try {
-      return DateFormat.jm().format(DateFormat.Hms().parse(t));
-    } catch (_) {
-      return 'N/A';
-    }
   }
 
 // Colors
@@ -298,17 +290,14 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
                   _BookingsList(
                     bookings: _getFilteredAndSorted('all'),
                     emptyHint: 'No bookings found.',
-                    fmt: _fmt,
                   ),
                   _BookingsList(
                     bookings: _getFilteredAndSorted('confirmed'),
                     emptyHint: 'No confirmed bookings yet.',
-                    fmt: _fmt,
                   ),
                   _BookingsList(
                     bookings: _getFilteredAndSorted('pending'),
                     emptyHint: 'No pending bookings.',
-                    fmt: _fmt,
                   ),
                 ],
               );
@@ -352,12 +341,10 @@ class _BookingsList extends StatelessWidget {
   const _BookingsList({
     required this.bookings,
     required this.emptyHint,
-    required this.fmt,
   });
 
   final List<Map<String, dynamic>> bookings;
   final String emptyHint;
-  final String Function(String?) fmt;
 
   @override
   Widget build(BuildContext context) {
@@ -469,8 +456,7 @@ class _BookingsList extends StatelessWidget {
           return BookingTicketCard(
             game: d['slot']?['gaming_type_id']?['game_name'] ?? 'Unknown',
             cafe: d['slot']?['gaming_type_id']?['cafe_name']?['cafe_name'] ?? 'Cafe',
-            start: fmt(d['slot']?['time']?['start_time']),
-            end: fmt(d['slot']?['time']?['end_time']),
+            times: BookingTimes.from(d),
             status: (d['status'] ?? 'Pending').toString(),
             price: double.tryParse(
               '${d['slot']?['gaming_type_id']?['single_slot_price'] ?? 0}',
@@ -480,7 +466,6 @@ class _BookingsList extends StatelessWidget {
             id: d['booking_id'] ?? 0,
             raw: d,
             accessCode: d['access_code'],
-            bookDate: d['book_date'],
             extraServices: (d['extra_services'] as List<dynamic>?)
                 ?.map((e) => ExtraService.fromJson(e as Map<String, dynamic>))
                 .toList() ??
@@ -527,24 +512,22 @@ class BookingTicketCard extends StatelessWidget {
     super.key,
     required this.game,
     required this.cafe,
-    required this.start,
-    required this.end,
+    required this.times,
     required this.status,
     required this.id,
     required this.raw,
     required this.loc,
     required this.price,
     this.accessCode,
-    this.bookDate,
     required this.extraServices,
   });
 
-  final String game, cafe, start, end, status, loc;
+  final String game, cafe, status, loc;
+  final BookingTimes times;
   final int id;
   final double price;
   final Map<String, dynamic> raw;
   final String? accessCode;
-  final String? bookDate;
   final List<ExtraService> extraServices;
 
   void _handleScannedCode(String scannedCode) async {
@@ -589,20 +572,18 @@ class BookingTicketCard extends StatelessWidget {
         snackPosition: SnackPosition.TOP,
       );
     } catch (e) {
-      String errorMessage = 'Failed to process QR code';
-
-      if (e is FormatException) {
-        errorMessage = 'Invalid QR Code format. Please scan a valid QR code.';
-      } else {
-        errorMessage = 'Failed to verify booking: ${e.toString()}';
-      }
+      final String errorMessage = e is FormatException
+          ? 'Invalid QR Code format. Please scan a valid QR code.'
+          : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      // 409: too early, e.g. "Your PC is free from 3:10 PM. Please check in then."
+      final notYet = e is ScanQrException && e.statusCode == 409;
 
       Get.snackbar(
-        'Error',
+        notYet ? 'Not yet' : 'Error',
         errorMessage,
-        backgroundColor: Colors.red.withOpacity(0.8),
+        backgroundColor: (notYet ? Colors.orange : Colors.red).withValues(alpha: 0.8),
         colorText: Colors.white,
-        duration: const Duration(seconds: 3),
+        duration: Duration(seconds: notYet ? 6 : 3),
         snackPosition: SnackPosition.TOP,
       );
     }
@@ -625,9 +606,10 @@ class BookingTicketCard extends StatelessWidget {
 
     // Format the booking date
     String formattedDate = 'N/A';
+    final bookDate = times.bookDate;
     if (bookDate != null) {
       try {
-        final parsedDate = DateFormat('yyyy-MM-dd').parse(bookDate!);
+        final parsedDate = DateFormat('yyyy-MM-dd').parse(bookDate);
         formattedDate = DateFormat('dd MMM, yyyy').format(parsedDate);
       } catch (_) {
         formattedDate = 'N/A';
@@ -643,7 +625,11 @@ class BookingTicketCard extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(20),
       onTap: () => Get.to(
-        () => ViewDetailScreen(booking: raw, startTime: start, endTime: end),
+        () => ViewDetailScreen(
+          booking: raw,
+          startTime: times.start,
+          endTime: times.end,
+        ),
       ),
       child: ClipPath(
         clipper: _TicketClipper(),
@@ -754,13 +740,7 @@ class BookingTicketCard extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 4), // Reduced from 6
-                            Text(
-                              '$start - $end',
-                              style: GoogleFonts.inter(
-                                color: Colors.white54,
-                                fontSize: 11, // Reduced from 13
-                              ),
-                            ),
+                            _TimeLine(times: times),
                             const SizedBox(height: 2),
                             Text(
                               'Date: $formattedDate',
@@ -829,6 +809,52 @@ class BookingTicketCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// "3:00 PM - 4:00 PM", or for a delayed booking the old window struck
+/// through, the new one, and an amber "Moved +N min" chip.
+class _TimeLine extends StatelessWidget {
+  const _TimeLine({required this.times});
+  final BookingTimes times;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = GoogleFonts.inter(color: Colors.white54, fontSize: 11);
+    final now = Text('${times.start} - ${times.end}', style: style);
+    if (!times.showMoved) return now;
+    const amber = Color(0xFFF5C042);
+    return Wrap(
+      spacing: 6,
+      runSpacing: 2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (times.originalStart != null && times.originalEnd != null)
+          Text(
+            '${times.originalStart} - ${times.originalEnd}',
+            style: style.copyWith(
+              color: Colors.white38,
+              decoration: TextDecoration.lineThrough,
+            ),
+          ),
+        now,
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+          decoration: BoxDecoration(
+            color: amber.withValues(alpha: 0.15),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            'Moved +${times.delayMinutes} min',
+            style: GoogleFonts.inter(
+              color: amber,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

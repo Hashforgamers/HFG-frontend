@@ -225,11 +225,14 @@ class RemoteRepo implements RemoteRepoInterface {
   }
 
   @override
-  Future<List<Map<String, dynamic>>> fetchUserBookings() async {
+  Future<List<Map<String, dynamic>>> fetchUserBookings({
+    String? cacheBust,
+  }) async {
     final dio = await networkProvider.auth();
     try {
       final response = await dio.get(
         '${ApiEndpoints.bookingsBaseUrl}/users/bookings',
+        queryParameters: cacheBust == null ? null : {'t': cacheBust},
       );
 
       if (response.statusCode == 200) {
@@ -836,37 +839,24 @@ class RemoteRepo implements RemoteRepoInterface {
       );
       if (response.statusCode == 201) {
         return response.data['message'];
-      } else {
-        // Handle non-201 status codes
-        final responseData = response.data;
-        String errorMessage = 'Failed to scan QR code.';
-        if (responseData is Map<String, dynamic> &&
-            responseData.containsKey('error')) {
-          errorMessage = responseData['error'];
-        }
-        throw Exception(errorMessage);
       }
-    } catch (e) {
-      // Handle DioException specifically to extract error message
-      if (e is DioException && e.response != null) {
-        final statusCode = e.response!.statusCode;
-        final responseData = e.response!.data;
-
-        if (statusCode == 400) {
-          // Extract error message from response data
-          String errorMessage = 'Failed to scan QR code.';
-          if (responseData is Map<String, dynamic> &&
-              responseData.containsKey('error')) {
-            errorMessage = responseData['error'];
-          }
-          throw Exception(errorMessage);
-        } else {
-          throw Exception('Failed to scan QR code. Status code: $statusCode');
-        }
-      }
-
-      rethrow;
+      throw _scanError(response.statusCode, response.data);
+    } on DioException catch (e) {
+      if (e.response == null) rethrow;
+      throw _scanError(e.response!.statusCode, e.response!.data);
     }
+  }
+
+  /// The server's `error` text is written for the gamer (e.g. a 409 "Your PC
+  /// is free from 3:10 PM. Please check in then."), so show it as it is.
+  ScanQrException _scanError(int? statusCode, dynamic data) {
+    final error = data is Map ? data['error'] : null;
+    return ScanQrException(
+      statusCode,
+      error is String && error.isNotEmpty
+          ? error
+          : 'Failed to scan QR code. Status code: $statusCode',
+    );
   }
 
   @override

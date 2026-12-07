@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/material.dart' show Color, Colors;
 import 'package:get/get.dart';
+import 'package:hash/app/modules/arena/controllers/booking_controller.dart';
+import 'package:hash/app/modules/home/controllers/home_controller.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:hash/core/service/segment_sdk_service.dart';
@@ -49,8 +52,11 @@ class NotificationController extends GetxController {
     }
 
     // 4) Message streams
-    FirebaseMessaging.onMessage.listen(_showLocalNotification);
+    FirebaseMessaging.onMessage.listen(_onForegroundMessage);
     FirebaseMessaging.onMessageOpenedApp.listen(_handleMessageNavigation);
+    // Tapped while the app was closed.
+    final initial = await _fm.getInitialMessage();
+    if (initial != null) _handleMessageNavigation(initial);
 
     // 5) Tokens (wait for APNs on iOS, then get FCM)
     await _initTokens(settings);
@@ -113,6 +119,45 @@ class NotificationController extends GetxController {
     }
   }
 
+  void _onForegroundMessage(RemoteMessage message) {
+    _showLocalNotification(message);
+    if (message.data['type'] != 'booking_delayed') return;
+    _refetchBookings(message);
+    final body = message.notification?.body ?? message.data['body'] ?? '';
+    Get.snackbar(
+      message.notification?.title ?? 'Your booking time moved',
+      body.isNotEmpty ? body : 'Your booking now starts later. Check Bookings.',
+      backgroundColor: const Color(0xFFF5C042).withValues(alpha: 0.9),
+      colorText: Colors.black,
+      duration: const Duration(seconds: 6),
+      snackPosition: SnackPosition.TOP,
+    );
+  }
+
+  /// The server caches the bookings list for 20 s, so pass the push time to
+  /// skip the cached copy that still has the old time.
+  void _refetchBookings(RemoteMessage message) {
+    if (!Get.isRegistered<BookingController>()) return;
+    final sent = message.sentTime ?? DateTime.now();
+    Get.find<BookingController>().fetchUserBookings(
+      silent: true,
+      cacheBust: '${sent.millisecondsSinceEpoch}',
+    );
+  }
+
+  /// Opens the Bookings tab (home index 2). On a cold start the home screen
+  /// may not exist yet, so wait for it.
+  Future<void> _openBookings(RemoteMessage message) async {
+    // shortcut: gives up after 15 s of no HomeController, e.g. while still on login.
+    for (var i = 0; i < 30 && !Get.isRegistered<HomeController>(); i++) {
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+    if (Get.isRegistered<HomeController>()) {
+      Get.find<HomeController>().onItemTapped(2);
+    }
+    _refetchBookings(message);
+  }
+
   void _showLocalNotification(RemoteMessage message) {
     // Default values
     final notif = message.notification;
@@ -153,7 +198,9 @@ class NotificationController extends GetxController {
       title,
       body,
       details,
-      payload: message.data['route'] ?? '',
+      payload: message.data['type'] == 'booking_delayed'
+          ? 'booking_delayed'
+          : message.data['route'] ?? '',
     );
   }
 
@@ -165,10 +212,14 @@ class NotificationController extends GetxController {
       screenTarget: payload,
     );
 
-    // Example: Get.toNamed(payload);
+    // Tapping the local notification shown while the app was open.
+    if (payload == 'booking_delayed') {
+      _openBookings(RemoteMessage(data: const {'type': 'booking_delayed'}));
+    }
   }
 
   void _handleMessageNavigation(RemoteMessage message) {
+    if (message.data['type'] == 'booking_delayed') _openBookings(message);
     final route = message.data['route'];
     if (route is String && route.isNotEmpty) {
       segmentService.onPushNotificationClicked(

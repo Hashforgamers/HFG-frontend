@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:intl/intl.dart';
+import 'package:hash/app/modules/arena/booking_times.dart';
 
 class ViewDetailScreen extends StatelessWidget {
   final Map<String, dynamic> booking;
@@ -27,10 +28,7 @@ class ViewDetailScreen extends StatelessWidget {
   String formatTime(String? time) {
     if (time == null) return 'N/A';
     try {
-      final parsedTime = TimeOfDay(
-          hour: int.parse(time.split(':')[0]),
-          minute: int.parse(time.split(':')[1]));
-      return parsedTime.format(DateTime.now() as BuildContext);
+      return DateFormat.jm().format(DateFormat.Hm().parse(time.substring(0, 5)));
     } catch (e) {
       return 'N/A';
     }
@@ -62,7 +60,12 @@ class ViewDetailScreen extends StatelessWidget {
             ['cafe_name'] ??
         'Unknown Cafe';
     final accessCode = booking['access_code'];
-    final bookDate = booking['book_date'];
+    // Exact times (with any staff delay) win over the slot times passed in.
+    final times = BookingTimes.from(booking);
+    final start = times.exact ? times.start : startTime;
+    final end = times.exact ? times.end : endTime;
+    final bookDate = times.bookDate;
+    final minutes = times.durationMinutes;
     final extraServices = booking['extra_services'] ?? [];
 
     return Scaffold(
@@ -185,12 +188,31 @@ class ViewDetailScreen extends StatelessWidget {
                             style: GoogleFonts.inter(
                                 fontSize: 14,
                                 color: Colors.white54)), // Reduced from 16
-                        Text('$startTime - $endTime',
+                        Text('$start - $end',
                             style: GoogleFonts.inter(
                                 fontSize: 14,
                                 color: Colors.white)), // Reduced from 16
                       ],
                     ),
+                    if (times.delayed && times.originalStart != null)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                            'Originally ${times.originalStart} – ${times.originalEnd ?? ''}',
+                            style: GoogleFonts.inter(
+                                fontSize: 12,
+                                color: Colors.white38,
+                                decoration: TextDecoration.lineThrough)),
+                      ),
+                    if (times.showMoved)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                            'Your start moved by ${times.delayMinutes} min because the gamer before you needed more time.'
+                            '${minutes != null && minutes > 0 ? ' You still get your full $minutes minutes.' : ''}',
+                            style: GoogleFonts.inter(
+                                fontSize: 12, color: const Color(0xFFF5C042))),
+                      ),
                     const SizedBox(height: 6), // Reduced from 8
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -289,7 +311,10 @@ class ViewDetailScreen extends StatelessWidget {
                             fontWeight: FontWeight.bold,
                             color: Colors.white)), // Reduced from 17
                     const SizedBox(height: 8), // Reduced from 10
-                    Text('• Please arrive 15 minutes early.',
+                    Text(
+                        times.delayed
+                            ? '• Please arrive by $start.'
+                            : '• Please arrive 15 minutes early.',
                         style: GoogleFonts.inter(
                             fontSize: 13,
                             color: Colors.white60)), // Reduced from 15
@@ -310,7 +335,7 @@ class ViewDetailScreen extends StatelessWidget {
             Center(
               child: QrImageView(
                 data:
-                    'Booking ID: $bookingId\nGame: $gameName\nLocation: $location\nDate: ${formatDate(bookDate)}\nTime: $startTime - $endTime\nPrice: ₹${price.toStringAsFixed(2)}\nStatus: $status\nAccess Code: ${accessCode ?? '---'}',
+                    'Booking ID: $bookingId\nGame: $gameName\nLocation: $location\nDate: ${formatDate(bookDate)}\nTime: $start - $end\nPrice: ₹${price.toStringAsFixed(2)}\nStatus: $status\nAccess Code: ${accessCode ?? '---'}',
                 version: QrVersions.auto,
                 eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.circle),
                 size: 120.0, // Reduced from 140.0

@@ -8,6 +8,16 @@ import 'package:hash/core/repositories/model/get_voucher_model.dart';
 import 'package:hash/core/repositories/model/purchase_pass_model.dart';
 import 'package:hash/core/repositories/model/transaction_history_model.dart';
 
+/// A failed QR check-in; [message] is ready to show to the gamer.
+class ScanQrException implements Exception {
+  ScanQrException(this.statusCode, this.message);
+  final int? statusCode;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 abstract class RemoteRepoInterface {
   Future<Map<String, dynamic>?> checkUserExistsInAPI(String fid);
   Future<void> saveUserToPreferences(Map<String, dynamic> userData);
@@ -30,7 +40,8 @@ abstract class RemoteRepoInterface {
   });
   Future<Map<String, dynamic>> deleteUser();
 
-  Future<List<Map<String, dynamic>>> fetchUserBookings();
+  /// [cacheBust] adds `t=<value>` to skip the server's 20 s list cache.
+  Future<List<Map<String, dynamic>>> fetchUserBookings({String? cacheBust});
 
   // Vendor related methods
   Future<List<Map<String, dynamic>>> fetchCybercafes();
