@@ -21,6 +21,17 @@ class ApiErrorHandler {
     }
   }
 
+  /// The reason the server gives for refusing a request, else the general
+  /// wording of [extractErrorMessage].
+  static String refusalMessage(DioException error) {
+    final data = error.response?.data;
+    final status = error.response?.statusCode ?? 0;
+    final message = data is Map ? '${data['message'] ?? ''}'.trim() : '';
+    return status < 500 && message.isNotEmpty
+        ? message
+        : extractErrorMessage(error);
+  }
+
   static String extractErrorMessage(DioException error) {
     if (_isDecimalBackendError(error)) {
       return 'Wallet payment is temporarily unavailable. Please use UPI/Card or Pay at Cafe.';

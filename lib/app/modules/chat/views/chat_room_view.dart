@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/core/utils/app_snackbar.dart';
 
 import 'package:flutter/material.dart';
@@ -1358,6 +1359,8 @@ class _ChatRoomViewState extends State<ChatRoomView> {
     required bool isMine,
   }) {
     final meta = _messageMeta(message);
+    // Missing on cards sent by older app versions.
+    final vendorId = int.tryParse('${meta['vendor_id'] ?? ''}');
     final cafeName = (meta['cafe_name'] ?? 'Gaming Cafe').toString().trim();
     final consoleType = (meta['console_type'] ?? 'Setup').toString().trim();
     final bookingDate = _formatBookingDateLabel(
@@ -1619,6 +1622,40 @@ class _ChatRoomViewState extends State<ChatRoomView> {
                         ),
                     ],
                   ),
+                ),
+              ],
+              if (vendorId != null) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => openCafeById(vendorId),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: accentColor,
+                          side: BorderSide(color: edgeColor),
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        child: const Text('View cafe', maxLines: 1),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () =>
+                            openCafeById(vendorId, startBooking: true),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: edgeColor,
+                          foregroundColor: Colors.black,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        child: const FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text('Book a slot here', maxLines: 1),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
               const SizedBox(height: 8),

@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -16,7 +17,7 @@ class MapCafeCard extends StatelessWidget {
     required this.cafe,
     required this.name,
     required this.imageUrl,
-    required this.isOpen,
+    required this.openState,
     required this.distance,
     required this.onTap,
     required this.onDirections,
@@ -26,7 +27,7 @@ class MapCafeCard extends StatelessWidget {
   final Map<String, dynamic> cafe;
   final String name;
   final String imageUrl;
-  final bool isOpen;
+  final CafeOpenState openState;
 
   /// Resolves to `{'distance': '1.2 km', 'duration': '6 mins'}`.
   final Future<Map<String, String>> distance;
@@ -81,8 +82,9 @@ class MapCafeCard extends StatelessWidget {
     final open = _parseTime(cafe['opening_time']);
     final close = _parseTime(cafe['closing_time']);
     if (open == null || close == null) return null;
+    if (openState == CafeOpenState.closedToday) return null;
     if (open == close) return '24 hrs';
-    return isOpen ? 'till ${_clock(close)}' : 'opens ${_clock(open)}';
+    return openState.isOpen ? 'till ${_clock(close)}' : 'opens ${_clock(open)}';
   }
 
   bool get _isVerified {
@@ -160,14 +162,18 @@ class MapCafeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = isOpen ? _green : _red;
+    final statusColor = openState.isOpen ? _green : _red;
     final hint = _hoursHint;
     final area = _area;
     final features = _features;
 
     return Semantics(
       button: true,
-      label: '$name, ${isOpen ? 'open' : 'closed'}. Opens cafe details.',
+      label: [
+        name,
+        if (openState.label.isNotEmpty) openState.label.toLowerCase(),
+        'Opens cafe details.',
+      ].join(', '),
       child: Material(
         color: HomeTokens.surface,
         borderRadius: BorderRadius.circular(HomeTokens.radius),
@@ -212,27 +218,28 @@ class MapCafeCard extends StatelessWidget {
                   right: 12,
                   child: Row(
                     children: [
-                      _GlassPill(
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: statusColor,
-                              shape: BoxShape.circle,
+                      if (openState != CafeOpenState.unknown)
+                        _GlassPill(
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: statusColor,
+                                shape: BoxShape.circle,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            isOpen ? 'Open' : 'Closed',
-                            style: _pillText(statusColor),
-                          ),
-                          if (hint != null) ...[
-                            Text(' · ', style: _pillText(Colors.white54)),
-                            Text(hint, style: _pillText(Colors.white)),
+                            const SizedBox(width: 6),
+                            Text(
+                              openState.label,
+                              style: _pillText(statusColor),
+                            ),
+                            if (hint != null) ...[
+                              Text(' · ', style: _pillText(Colors.white54)),
+                              Text(hint, style: _pillText(Colors.white)),
+                            ],
                           ],
-                        ],
-                      ),
+                        ),
                       const Spacer(),
                       if (_isVerified) ...[
                         _GlassPill(

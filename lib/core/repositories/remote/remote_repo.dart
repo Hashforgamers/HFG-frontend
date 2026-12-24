@@ -9,6 +9,7 @@ import 'package:hash/app/modules/game_pass/model/get_vendor_passes_model.dart';
 import 'package:hash/app/modules/game_pass/model/vendor_passes_response.dart';
 import 'package:hash/core/network/api_endpoints.dart';
 import 'package:hash/core/network/api_error_handler.dart';
+import 'package:hash/core/network/confirm_with_retry.dart';
 import 'package:hash/core/network/network_config.dart';
 import 'package:hash/core/repositories/local/auth_data_repo.dart';
 import 'package:hash/core/repositories/model/booking_model.dart';
@@ -24,6 +25,7 @@ import 'package:hash/core/repositories/model/purchase_pass_model.dart';
 import 'package:hash/core/repositories/model/transaction_history_model.dart';
 import 'package:hash/core/repositories/remote/auth_exceptions.dart';
 import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
+import 'package:hash/core/repositories/remote/vendor_games_merger.dart';
 import 'package:hash/core/service/device_identifier_service.dart';
 import 'package:hash/core/service_locator.dart';
 import 'package:hash/core/utils/app_logger.dart';
@@ -36,14 +38,6 @@ class RemoteRepo implements RemoteRepoInterface {
   final DeviceIdentifierService? deviceIdentifierService;
 
   RemoteRepo({required this.networkProvider, this.deviceIdentifierService});
-
-  String _prettyJson(dynamic value) {
-    try {
-      return const JsonEncoder.withIndent('  ').convert(value);
-    } catch (_) {
-      return value.toString();
-    }
-  }
 
   @override
   Future<Map<String, dynamic>?> checkUserExistsInAPI(String fid) async {
@@ -486,465 +480,40 @@ class RemoteRepo implements RemoteRepoInterface {
 
   @override
   Future<Map<String, dynamic>> fetchVendorGames(int vendorId) async {
-    // Dashboard vendor-games drives UI cards, booking service ids drive slot API.
-    final dashboardDio = await networkProvider.auth();
-    final bookingDio = networkProvider.noAuth();
-    final dashboardEndpoint = ApiEndpoints.vendorGamesByVendorId('$vendorId');
-    final bookingEndpoint = '${ApiEndpoints.vendorGames}/$vendorId';
-    try {
-      print(
-        'Arena detail API request -> type=vendor_games_dashboard, api=$dashboardEndpoint, vendor_id=$vendorId',
+    // The booking service says what can be booked; dashboard titles are extra.
+    final dashboardRequest = _fetchDashboardGames(vendorId);
+    final response = await networkProvider.noAuth().get(
+      '${ApiEndpoints.vendorGames}/$vendorId',
+    );
+    final data = response.data;
+    if (response.statusCode != 200 || data is! Map) {
+      throw Exception(
+        'Failed to fetch vendor games. Status code: ${response.statusCode}',
       );
-      debugPrint(
-        'Arena detail API request -> type=vendor_games_dashboard, api=$dashboardEndpoint, vendor_id=$vendorId',
-      );
-      AppLogger.d(
-        'Arena detail API request -> type=vendor_games_dashboard, api=$dashboardEndpoint, vendor_id=$vendorId',
-      );
-
-      final response = await dashboardDio.get(dashboardEndpoint);
-      print(
-        'Arena detail API response -> type=vendor_games_dashboard, api=$dashboardEndpoint, status=${response.statusCode}\n${_prettyJson(response.data)}',
-      );
-      debugPrint(
-        'Arena detail API response -> type=vendor_games_dashboard, api=$dashboardEndpoint, status=${response.statusCode}\n${_prettyJson(response.data)}',
-      );
-      AppLogger.d(
-        'Arena detail API response -> type=vendor_games_dashboard, api=$dashboardEndpoint, status=${response.statusCode}\n${_prettyJson(response.data)}',
-      );
-
-      final Map<String, int> bookingGameIdByPlatform = {};
-      bool? legacyShopOpen;
-      final List<Map<String, dynamic>> legacyGamesForFallback = [];
-      final List<Map<String, dynamic>> legacyConsoleTypes = [];
-      try {
-        print(
-          'Arena detail API request -> type=vendor_games_booking_legacy, api=$bookingEndpoint, vendor_id=$vendorId',
-        );
-        debugPrint(
-          'Arena detail API request -> type=vendor_games_booking_legacy, api=$bookingEndpoint, vendor_id=$vendorId',
-        );
-        AppLogger.d(
-          'Arena detail API request -> type=vendor_games_booking_legacy, api=$bookingEndpoint, vendor_id=$vendorId',
-        );
-        final legacyResponse = await bookingDio.get(bookingEndpoint);
-        print(
-          'Arena detail API response -> type=vendor_games_booking_legacy, api=$bookingEndpoint, status=${legacyResponse.statusCode}\n${_prettyJson(legacyResponse.data)}',
-        );
-        debugPrint(
-          'Arena detail API response -> type=vendor_games_booking_legacy, api=$bookingEndpoint, status=${legacyResponse.statusCode}\n${_prettyJson(legacyResponse.data)}',
-        );
-        AppLogger.d(
-          'Arena detail API response -> type=vendor_games_booking_legacy, api=$bookingEndpoint, status=${legacyResponse.statusCode}\n${_prettyJson(legacyResponse.data)}',
-        );
-        if (legacyResponse.statusCode == 200 && legacyResponse.data is Map) {
-          legacyShopOpen = _parseLooseBool(
-            legacyResponse.data['shop_open'] ??
-                legacyResponse.data['is_open'] ??
-                legacyResponse.data['open_close_flag'],
-          );
-          final consoleTypes =
-              (legacyResponse.data['console_types'] as List?) ?? const [];
-          for (final item in consoleTypes) {
-            if (item is! Map) continue;
-            legacyConsoleTypes.add(Map<String, dynamic>.from(item));
-          }
-          final legacyGames =
-              (legacyResponse.data['games'] as List?) ?? const [];
-          for (final item in legacyGames) {
-            if (item is! Map) continue;
-            final map = Map<String, dynamic>.from(item);
-            legacyGamesForFallback.add(map);
-            final id = map['id'];
-            if (id is! num) continue;
-            final rawPlatform =
-                (map['game_name'] ??
-                        map['game_platform'] ??
-                        map['platform_type'] ??
-                        '')
-                    .toString();
-            final normalizedPlatform = _normalizePlatform(rawPlatform);
-            if (normalizedPlatform.isEmpty) continue;
-            bookingGameIdByPlatform[normalizedPlatform] = id.toInt();
-          }
-        }
-      } catch (e) {
-        debugPrint('Legacy booking game mapping unavailable: $e');
-      }
-
-      if (response.statusCode == 200) {
-        final List<dynamic> data = response.data is List
-            ? response.data as List
-            : response.data is Map && response.data['games'] is List
-            ? response.data['games'] as List
-            : const <dynamic>[];
-        final hasDashboardCatalog = data.any((item) {
-          if (item is! Map) return false;
-          final game = item['game'];
-          if (game is! Map) return false;
-          final title = (game['name'] ?? game['title'] ?? '').toString().trim();
-          return title.isNotEmpty;
-        });
-
-        // Normalize dashboard data for optional enrichment, but prefer legacy
-        // booking inventory when present because it carries the actual
-        // booking ids, console type, and total_slots semantics used by the UI.
-        final dashboardGames = data.map<Map<String, dynamic>>((item) {
-          final game = (item is Map ? item['game'] : null) ?? {};
-          final consoles = (item is Map ? item['consoles'] : []) ?? [];
-
-          final normalizedConsoles = <Map<String, dynamic>>[];
-          if (consoles is List) {
-            for (final c in consoles) {
-              if (c is! Map) continue;
-              final console = Map<String, dynamic>.from(c);
-              final consoleType = _normalizePlatform(
-                (console['console_type'] ?? console['consoleType'] ?? '')
-                    .toString(),
-              );
-              final bookingGameId =
-                  bookingGameIdByPlatform[consoleType] ??
-                  ((console['vendor_game_id'] is num)
-                      ? (console['vendor_game_id'] as num).toInt()
-                      : null);
-              if (bookingGameId != null) {
-                console['booking_game_id'] = bookingGameId;
-              }
-              normalizedConsoles.add(console);
-            }
-          }
-
-          final fallbackPlatform = normalizedConsoles.isNotEmpty
-              ? (normalizedConsoles.first['console_type'] ??
-                        normalizedConsoles.first['consoleType'] ??
-                        game['platform'] ??
-                        '')
-                    .toString()
-              : (game['platform'] ?? '').toString();
-          final firstConsoleBookingId = normalizedConsoles
-              .map((console) => console['booking_game_id'])
-              .whereType<num>()
-              .map((value) => value.toInt())
-              .cast<int?>()
-              .firstWhere((value) => value != null, orElse: () => null);
-          final firstConsoleVendorGameId = normalizedConsoles
-              .map((console) => console['vendor_game_id'])
-              .whereType<num>()
-              .map((value) => value.toInt())
-              .cast<int?>()
-              .firstWhere((value) => value != null, orElse: () => null);
-          final gameBookingId =
-              firstConsoleBookingId ??
-              bookingGameIdByPlatform[_normalizePlatform(fallbackPlatform)] ??
-              firstConsoleVendorGameId;
-
-          double? derivedPrice;
-          if (item is Map && item['avg_price'] != null) {
-            derivedPrice = (item['avg_price'] as num).toDouble();
-          } else if (normalizedConsoles.isNotEmpty) {
-            final first = normalizedConsoles.first;
-            if (first['price_per_hour'] != null) {
-              derivedPrice = (first['price_per_hour'] as num).toDouble();
-            }
-          }
-
-          return {
-            'game_id': game['id'],
-            'game_name': _sanitizeGameTitle(game['name'] ?? game['title']),
-            'game_platform': game['platform'],
-            'genre': game['genre'],
-            'image_url': game['image_url'],
-            'total_slots': item is Map ? item['total_consoles'] ?? 0 : 0,
-            'single_slot_price': derivedPrice ?? 0,
-            'booking_game_id': gameBookingId,
-            'consoles': normalizedConsoles,
-          };
-        }).toList();
-
-        final normalizedGames = <Map<String, dynamic>>[];
-        final normalizedGameIndexByPlatform = <String, int>{};
-
-        void upsertNormalizedGame(Map<String, dynamic> candidate) {
-          final platformKey = _normalizePlatform(
-            (candidate['game_platform'] ??
-                    candidate['platform_type'] ??
-                    candidate['console_type'] ??
-                    candidate['game_name'] ??
-                    '')
-                .toString(),
-          );
-
-          if (platformKey.isEmpty) {
-            normalizedGames.add(candidate);
-            return;
-          }
-
-          final existingIndex = normalizedGameIndexByPlatform[platformKey];
-          if (existingIndex == null) {
-            normalizedGameIndexByPlatform[platformKey] = normalizedGames.length;
-            normalizedGames.add(candidate);
-            return;
-          }
-
-          final existing = normalizedGames[existingIndex];
-          final mergedConsoles = <Map<String, dynamic>>[
-            ...((existing['consoles'] as List?)?.whereType<Map>().map(
-                  (console) => Map<String, dynamic>.from(console),
-                ) ??
-                const <Map<String, dynamic>>[]),
-          ];
-          final seenConsoleKeys = mergedConsoles
-              .map(
-                (console) => _normalizePlatform(
-                  (console['console_type'] ??
-                          console['consoleType'] ??
-                          console['type'] ??
-                          '')
-                      .toString(),
-                ),
-              )
-              .where((value) => value.isNotEmpty)
-              .toSet();
-
-          final incomingConsoles =
-              (candidate['consoles'] as List?)?.whereType<Map>().map(
-                (console) => Map<String, dynamic>.from(console),
-              ) ??
-              const <Map<String, dynamic>>[];
-
-          for (final console in incomingConsoles) {
-            final consoleKey = _normalizePlatform(
-              (console['console_type'] ??
-                      console['consoleType'] ??
-                      console['type'] ??
-                      '')
-                  .toString(),
-            );
-            if (consoleKey.isEmpty || seenConsoleKeys.add(consoleKey)) {
-              mergedConsoles.add(console);
-            }
-          }
-
-          normalizedGames[existingIndex] = {
-            ...existing,
-            'game_name':
-                (existing['game_name'] ?? '').toString().trim().isNotEmpty
-                ? existing['game_name']
-                : candidate['game_name'],
-            'game_platform':
-                (existing['game_platform'] ?? '').toString().trim().isNotEmpty
-                ? existing['game_platform']
-                : candidate['game_platform'],
-            'platform_type':
-                (existing['platform_type'] ?? '').toString().trim().isNotEmpty
-                ? existing['platform_type']
-                : candidate['platform_type'],
-            'console_type':
-                (existing['console_type'] ?? '').toString().trim().isNotEmpty
-                ? existing['console_type']
-                : candidate['console_type'],
-            'genre': (existing['genre'] ?? '').toString().trim().isNotEmpty
-                ? existing['genre']
-                : candidate['genre'],
-            'image_url':
-                (existing['image_url'] ?? '').toString().trim().isNotEmpty
-                ? existing['image_url']
-                : candidate['image_url'],
-            'total_slots':
-                (existing['total_slots'] is num &&
-                    (existing['total_slots'] as num) > 0)
-                ? existing['total_slots']
-                : candidate['total_slots'],
-            'single_slot_price':
-                (existing['single_slot_price'] is num &&
-                    (existing['single_slot_price'] as num) > 0)
-                ? existing['single_slot_price']
-                : candidate['single_slot_price'],
-            'booking_game_id':
-                existing['booking_game_id'] ?? candidate['booking_game_id'],
-            'consoles': mergedConsoles,
-          };
-        }
-
-        if (hasDashboardCatalog && dashboardGames.isNotEmpty) {
-          for (final dashboardGame in dashboardGames) {
-            upsertNormalizedGame(Map<String, dynamic>.from(dashboardGame));
-          }
-        }
-
-        if (legacyGamesForFallback.isNotEmpty) {
-          final dashboardByPlatform = <String, Map<String, dynamic>>{};
-          for (final dashboardGame in dashboardGames) {
-            final platform = _normalizePlatform(
-              (dashboardGame['game_platform'] ??
-                      dashboardGame['game_name'] ??
-                      '')
-                  .toString(),
-            );
-            if (platform.isEmpty || dashboardByPlatform.containsKey(platform)) {
-              continue;
-            }
-            dashboardByPlatform[platform] = dashboardGame;
-          }
-
-          for (final legacy in legacyGamesForFallback) {
-            final platform =
-                (legacy['game_platform'] ??
-                        legacy['platform_type'] ??
-                        legacy['console_type'] ??
-                        legacy['game_name'] ??
-                        '')
-                    .toString();
-            final normalizedPlatform = _normalizePlatform(platform);
-            final bookingId = legacy['id'];
-            if (bookingId is! num) continue;
-            final dashboardMatch = dashboardByPlatform[normalizedPlatform];
-            final legacyConsoleType =
-                (legacy['console_type'] ??
-                        legacy['platform_type'] ??
-                        legacy['game_platform'] ??
-                        legacy['game_name'] ??
-                        '')
-                    .toString();
-            upsertNormalizedGame({
-              'game_name': _sanitizeGameTitle(legacy['game_name']),
-              'game_platform': platform,
-              'platform_type': legacy['platform_type'],
-              'console_type': legacy['console_type'],
-              'genre': (dashboardMatch?['genre'] ?? legacy['genre'] ?? '')
-                  .toString(),
-              'image_url':
-                  (dashboardMatch?['image_url'] ?? legacy['image_url'] ?? '')
-                      .toString(),
-              'total_slots': legacy['total_slots'] ?? 1,
-              'single_slot_price': (legacy['single_slot_price'] is num)
-                  ? (legacy['single_slot_price'] as num).toDouble()
-                  : 0.0,
-              'booking_game_id': bookingId.toInt(),
-              'consoles': legacyConsoleType.trim().isEmpty
-                  ? <Map<String, dynamic>>[]
-                  : <Map<String, dynamic>>[
-                      {
-                        'console_type': legacyConsoleType,
-                        'booking_game_id': bookingId.toInt(),
-                        'vendor_game_id': bookingId.toInt(),
-                      },
-                    ],
-            });
-          }
-        }
-
-        if (legacyConsoleTypes.isNotEmpty) {
-          for (final consoleType in legacyConsoleTypes) {
-            final rawConsoleType =
-                (consoleType['console_slug'] ??
-                        consoleType['console_display_name'] ??
-                        consoleType['console_type'] ??
-                        '')
-                    .toString();
-            final normalizedPlatform = _normalizePlatform(rawConsoleType);
-            if (normalizedPlatform.isEmpty) continue;
-
-            upsertNormalizedGame({
-              'game_name': '',
-              'game_platform': rawConsoleType,
-              'platform_type': consoleType['family'],
-              'console_type': rawConsoleType,
-              'genre': (consoleType['family'] ?? '').toString(),
-              'image_url': '',
-              'total_slots': consoleType['inventory_count'] ?? 0,
-              'single_slot_price': 0.0,
-              'booking_game_id': consoleType['available_game_id'],
-              'consoles': <Map<String, dynamic>>[
-                {
-                  'console_type': rawConsoleType,
-                  'console_slug': consoleType['console_slug'],
-                  'console_display_name': consoleType['console_display_name'],
-                  'controller_policy': consoleType['controller_policy'],
-                  'default_capacity': consoleType['default_capacity'],
-                  'family': consoleType['family'],
-                  'has_game_pricing': consoleType['has_game_pricing'],
-                  'icon': consoleType['icon'],
-                  'input_mode': consoleType['input_mode'],
-                  'inventory_count': consoleType['inventory_count'],
-                  'supports_multiplayer': consoleType['supports_multiplayer'],
-                  'available_game_id': consoleType['available_game_id'],
-                  'booking_game_id': consoleType['available_game_id'],
-                  'bookable': consoleType['bookable'],
-                  'available_slot': consoleType['inventory_count'] ?? 0,
-                },
-              ],
-            });
-          }
-        }
-
-        if (normalizedGames.isEmpty) {
-          normalizedGames.addAll(dashboardGames);
-        }
-
-        final bool? dashboardShopOpen = response.data is Map<String, dynamic>
-            ? _parseLooseBool(
-                response.data['shop_open'] ??
-                    response.data['is_open'] ??
-                    response.data['open_close_flag'],
-              )
-            : null;
-
-        final result = {
-          'games': normalizedGames,
-          'shop_open': legacyShopOpen ?? dashboardShopOpen,
-        };
-        print(
-          'Arena detail merged games -> vendor_id=$vendorId\n${_prettyJson(result)}',
-        );
-        debugPrint(
-          'Arena detail merged games -> vendor_id=$vendorId\n${_prettyJson(result)}',
-        );
-        AppLogger.d(
-          'Arena detail merged games -> vendor_id=$vendorId\n${_prettyJson(result)}',
-        );
-        return result;
-      } else {
-        throw Exception(
-          'Failed to fetch vendor games. Status code: ${response.statusCode}',
-        );
-      }
-    } catch (e) {
-      print(
-        'Arena detail API error -> type=vendor_games, dashboard_api=$dashboardEndpoint, booking_api=$bookingEndpoint, error=$e',
-      );
-      debugPrint(
-        'Arena detail API error -> type=vendor_games, dashboard_api=$dashboardEndpoint, booking_api=$bookingEndpoint, error=$e',
-      );
-      AppLogger.d(
-        'Arena detail API error -> type=vendor_games, dashboard_api=$dashboardEndpoint, booking_api=$bookingEndpoint, error=$e',
-      );
-      rethrow;
     }
+    return {
+      'games': mergeVendorGames(
+        bookingGames: data['games'] as List? ?? const [],
+        dashboardGames: await dashboardRequest,
+        cleanTitle: _sanitizeGameTitle,
+      ),
+      'shop_open': _parseLooseBool(data['shop_open']),
+    };
   }
 
-  String _normalizePlatform(String value) {
-    final v = value
-        .toLowerCase()
-        .replaceAll('_', ' ')
-        .replaceAll('-', ' ')
-        .trim();
-    if (v.isEmpty) return '';
-    if (v.contains('ps') || v.contains('playstation')) return 'ps5';
-    if (v.contains('xbox')) return 'xbox';
-    if (v.contains('vr') || v.contains('virtual')) return 'vr_headset';
-    if (v.contains('nintendo') || v.contains('switch')) {
-      return 'nintendo_switch';
+  Future<List<dynamic>> _fetchDashboardGames(int vendorId) async {
+    try {
+      final dio = await networkProvider.auth();
+      final response = await dio.get(
+        ApiEndpoints.vendorGamesByVendorId('$vendorId'),
+      );
+      final data = response.data;
+      if (data is List) return data;
+      if (data is Map && data['games'] is List) return data['games'] as List;
+    } catch (e) {
+      debugPrint('Game titles unavailable: $e');
     }
-    if (v.contains('steam') || v.contains('deck')) return 'steam_deck';
-    if (v.contains('arcade')) return 'arcade_cabinet';
-    if (v.contains('racing') || v.contains('rig')) return 'racing_rig';
-    if (v.contains('simulator')) return 'simulator';
-    if (v.contains('private') && v.contains('room')) return 'private_room';
-    if (v.contains('vip') && v.contains('room')) return 'vip_room';
-    if (v.contains('bootcamp') && v.contains('room')) return 'bootcamp_room';
-    if (v.contains('pc') || v.contains('computer')) return 'pc';
-    return v.replaceAll(' ', '_');
+    return const [];
   }
 
   bool _looksLikeConsoleLabel(String value) {
@@ -1048,7 +617,6 @@ class RemoteRepo implements RemoteRepoInterface {
     Map<String, dynamic>? squadDetails,
     int? suggestedExtraControllerQty,
   }) async {
-    final dio = await networkProvider.auth();
     try {
       final Map<String, dynamic> requestData = {
         "booking_id": bookingIds,
@@ -1103,33 +671,31 @@ class RemoteRepo implements RemoteRepoInterface {
         'Confirm booking API request -> api=$endpoint, payment_mode=$paymentMode, payload=$requestData',
       );
 
-      final response = await dio
-          .post(endpoint, data: requestData)
-          .timeout(
-            const Duration(seconds: 20),
-            onTimeout: () => throw TimeoutException(
-              'Confirm booking request timed out after 20 seconds.',
-            ),
-          );
+      Future<Map<String, dynamic>> send() async {
+        final dio = await networkProvider.auth();
+        final response = await dio
+            .post(endpoint, data: requestData)
+            .timeout(
+              const Duration(seconds: 20),
+              onTimeout: () => throw TimeoutException(
+                'Confirm booking request timed out after 20 seconds.',
+              ),
+            );
+        final data = response.data;
+        return data is Map ? Map<String, dynamic>.from(data) : {};
+      }
+
+      final result = await confirmWithRetry(
+        bookingIds: bookingIds,
+        confirm: send,
+        fetchBookings: fetchUserBookings,
+      );
 
       stopwatch.stop();
-      print(
-        'Confirm booking API response -> api=$endpoint, status=${response.statusCode}, elapsed_ms=${stopwatch.elapsedMilliseconds}, response=${response.data}',
-      );
-      debugPrint(
-        'Confirm booking API response -> api=$endpoint, status=${response.statusCode}, elapsed_ms=${stopwatch.elapsedMilliseconds}, response=${response.data}',
-      );
       AppLogger.d(
-        'Confirm booking API response -> api=$endpoint, status=${response.statusCode}, elapsed_ms=${stopwatch.elapsedMilliseconds}, response=${response.data}',
+        'Confirm booking API response -> api=$endpoint, elapsed_ms=${stopwatch.elapsedMilliseconds}, response=$result',
       );
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        return response.data;
-      } else {
-        throw Exception(
-          'Failed to confirm booking. Status code: ${response.statusCode}',
-        );
-      }
+      return result;
     } on DioException catch (e) {
       print(
         'Confirm booking API DioException -> api=${e.requestOptions.uri}, type=${e.type}, status=${e.response?.statusCode}, response=${e.response?.data}, message=${e.message}',
@@ -1141,11 +707,8 @@ class RemoteRepo implements RemoteRepoInterface {
         'Confirm booking API DioException -> api=${e.requestOptions.uri}, type=${e.type}, status=${e.response?.statusCode}, response=${e.response?.data}, message=${e.message}',
       );
 
-      if (ApiErrorHandler.shouldRetry(e)) {
-        rethrow;
-      }
-      final errorMessage = ApiErrorHandler.extractErrorMessage(e);
-      throw Exception(errorMessage);
+      // Callers read the status and `code` to decide whether to free the slots.
+      rethrow;
     } catch (e) {
       print('Confirm booking API error -> error=$e');
       debugPrint('Confirm booking API error -> error=$e');
@@ -1176,6 +739,8 @@ class RemoteRepo implements RemoteRepoInterface {
     required bool squadEnabled,
     required int playerCount,
     int? suggestedExtraControllerQty,
+    String? bookDate,
+    List<int> slotIds = const [],
   }) async {
     final dio = networkProvider.noAuth();
     try {
@@ -1185,6 +750,8 @@ class RemoteRepo implements RemoteRepoInterface {
         "consoleType": consoleType,
         "squadEnabled": squadEnabled,
         "playerCount": playerCount,
+        if (bookDate != null) "book_date": bookDate,
+        if (slotIds.isNotEmpty) "slot_ids": slotIds.toSet().join(','),
       };
       if (suggestedExtraControllerQty != null) {
         queryParameters["suggestedExtraControllerQty"] =
@@ -2168,6 +1735,19 @@ class RemoteRepo implements RemoteRepoInterface {
       );
       rethrow;
     }
+  }
+
+  @override
+  Future<Map<String, dynamic>> cancelBookings({
+    required List<int> bookingIds,
+    required String reason,
+  }) async {
+    final dio = await networkProvider.auth();
+    final response = await dio.post(
+      ApiEndpoints.cancelBookings,
+      data: {'booking_ids': bookingIds, 'reason': reason},
+    );
+    return Map<String, dynamic>.from(response.data as Map);
   }
 
   @override

@@ -127,70 +127,13 @@ class LiveSessionBooking {
     return DateTime(date.year, date.month, date.day, hour, minute, second);
   }
 
+  /// The day of play. Created and updated times say nothing about it.
   static DateTime? _resolveBaseDate(Map<String, dynamic> booking) {
-    final rawBookDate = (booking['book_date'] ?? '').toString().trim();
-    final rawCreatedAt = (booking['created_at'] ?? '').toString().trim();
-    final rawUpdatedAt = (booking['updated_at'] ?? '').toString().trim();
-
-    DateTime? createdAtDate;
-    if (rawCreatedAt.isNotEmpty) {
-      final createdAt = DateTime.tryParse(rawCreatedAt);
-      if (createdAt != null) {
-        createdAtDate = DateTime(
-          createdAt.year,
-          createdAt.month,
-          createdAt.day,
-        );
-      }
-    }
-
-    DateTime? updatedAtDate;
-    if (rawUpdatedAt.isNotEmpty) {
-      final updatedAt = DateTime.tryParse(rawUpdatedAt);
-      if (updatedAt != null) {
-        updatedAtDate = DateTime(
-          updatedAt.year,
-          updatedAt.month,
-          updatedAt.day,
-        );
-      }
-    }
-
-    if (rawBookDate.isNotEmpty) {
-      // Supports "yyyy-MM-dd"
-      DateTime? parsed = DateTime.tryParse(rawBookDate);
-      if (parsed == null && rawBookDate.length == 8) {
-        // Supports "yyyyMMdd"
-        final year = int.tryParse(rawBookDate.substring(0, 4));
-        final month = int.tryParse(rawBookDate.substring(4, 6));
-        final day = int.tryParse(rawBookDate.substring(6, 8));
-        if (year != null && month != null && day != null) {
-          parsed = DateTime(year, month, day);
-        }
-      }
-      if (parsed != null) {
-        final bookDate = DateTime(parsed.year, parsed.month, parsed.day);
-
-        // Backend may send stale `book_date` while slot/timestamps are from next day.
-        // If created/updated timestamps are later than bookDate, prefer the fresher date.
-        if (createdAtDate != null && createdAtDate.isAfter(bookDate)) {
-          return createdAtDate;
-        }
-        if (updatedAtDate != null && updatedAtDate.isAfter(bookDate)) {
-          return updatedAtDate;
-        }
-        return bookDate;
-      }
-    }
-
-    if (createdAtDate != null) {
-      return createdAtDate;
-    }
-    if (updatedAtDate != null) {
-      return updatedAtDate;
-    }
-
-    return null;
+    // Reads both "yyyy-MM-dd" and "yyyyMMdd".
+    final parsed = DateTime.tryParse('${booking['book_date'] ?? ''}'.trim());
+    return parsed == null
+        ? null
+        : DateTime(parsed.year, parsed.month, parsed.day);
   }
 
   static String _resolveArenaName(

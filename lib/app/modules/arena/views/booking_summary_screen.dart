@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/arena/controllers/booking_controller.dart';
 import 'package:hash/app/modules/chat/models/chat_user_model.dart';
 import 'package:hash/app/modules/arena/views/booking_design.dart';
+import 'package:hash/app/modules/arena/views/booking_summary/booking_bill.dart';
 import 'package:hash/app/modules/arena/views/booking_summary/booking_payment_methods.dart';
 import 'package:hash/app/modules/arena/views/booking_summary/booking_summary_bottom_bar.dart';
 import 'package:hash/app/modules/arena/views/booking_summary/booking_summary_cart_section.dart';
@@ -28,6 +29,7 @@ import 'package:hash/app/modules/payment/razorpay_controller.dart';
 import 'package:hash/app/modules/wallet/controllers/razorpay_wallet_controller.dart';
 import 'package:hash/app/modules/wallet/controllers/wallet_controller.dart';
 import 'package:hash/config/flavor_config.dart';
+import 'package:hash/core/network/confirm_with_retry.dart';
 import 'package:hash/core/network/network_config.dart';
 import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
 import 'package:hash/core/service_locator.dart';
@@ -342,6 +344,10 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     try {
       final loaded = await _loadPaymentMethods();
       if (!mounted || !loaded || _selectedPayment.value != selected) return;
+      if (selected == 'wallet' && !isWholeRupees(calculateTotalPrice())) {
+        _showMethodMessage(hashWalletPaiseMessage);
+        return;
+      }
       if (selected == 'cafe_wallet') {
         final wallet = _cafeWallet.value;
         final duePaise = (calculateTotalPrice() * 100).round();
@@ -455,7 +461,9 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
   Future<void> _failPaymentFlow(
     String errorMessage, {
     required bool fromWallet,
+    bool releaseHolds = true,
   }) async {
+    if (releaseHolds) await _releaseHolds();
     if (fromWallet) {
       await _rollbackWalletContributionIfNeeded();
     } else if (_stage.value == PaymentStage.initiatingGateway ||
@@ -469,6 +477,27 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     _cancelPaymentWatchdog();
     _resetButtonState();
     await _showPaymentErrorUx(errorMessage, fromWallet: fromWallet);
+  }
+
+  /// Frees every console held for this checkout.
+  Future<void> _releaseHolds() async {
+    final holds = _bookingIdToSlotId;
+    _bookingIdToSlotId = {};
+    await Future.wait(
+      holds.entries.map((hold) async {
+        try {
+          await _remoteRepo.releaseBooking(
+            bookings: BookingModel(
+              slotId: hold.value,
+              bookingId: hold.key,
+              bookDate: _formattedBookDate,
+            ),
+          );
+        } catch (e) {
+          AppLogger.d('Error releasing booking ${hold.key}: $e');
+        }
+      }),
+    );
   }
 
   Future<void> _loadVouchers() async {
@@ -738,7 +767,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     }
 
     handleBooking(
-      isVoucherApplied: _appliedVoucher.value != null,
+      isVoucherApplied: _activeVoucher != null,
       useWallet: false,
       isGamePass: true,
       selectedPassId: _selectedGamePass.value!.id,
@@ -774,7 +803,11 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         .replaceAll(' ', '_');
     if (type.isEmpty) return 'pc';
     if (type.contains('playstation') || type.startsWith('ps')) return 'ps';
-    if (type.contains('xbox')) return 'xbox';
+    // Short codes come from ArenaDetailView._getConsoleType.
+    if (type.contains('xbox') || type == 'xb') return 'xbox';
+    if (type == 'ns') return 'nintendo_switch';
+    if (type == 'sd') return 'steam_deck';
+    if (type == 'sim') return 'simulator';
     if (type.contains('nintendo') || type.contains('switch')) {
       return 'nintendo_switch';
     }
@@ -813,16 +846,24 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
   Future<void> _loadPricingEstimate() async {
     _isLoadingPricingEstimate(true);
     try {
-      final estimate = await _remoteRepo.fetchBookingPricingEstimate(
-        vendorId: widget.vendorId,
-        gameId: widget.gameId,
-        consoleType: _normalizedConsoleType,
-        squadEnabled: widget.isSquadBooking,
-        playerCount: _playerCount,
-        suggestedExtraControllerQty: _supportsControllerSelection
-            ? _suggestedExtraControllerQty
-            : null,
-      );
+      final estimate = await _remoteRepo
+          .fetchBookingPricingEstimate(
+            vendorId: widget.vendorId,
+            gameId: widget.gameId,
+            consoleType: _normalizedConsoleType,
+            squadEnabled: widget.isSquadBooking,
+            playerCount: _playerCount,
+            suggestedExtraControllerQty: _supportsControllerSelection
+                ? _suggestedExtraControllerQty
+                : null,
+            bookDate: _formattedBookDate,
+            slotIds: widget.selectedSlots
+                .map((slot) => _asInt(slot['slot_id']))
+                .whereType<int>()
+                .toList(),
+            // Paying waits for this, so a slow estimate falls back to list prices.
+          )
+          .timeout(const Duration(seconds: 12));
       _pricingEstimate
         ..clear()
         ..addAll(estimate);
@@ -843,6 +884,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         );
         await _chatService.sendArenaBookingInviteMessage(
           roomId: roomId,
+          vendorId: widget.vendorId,
           cafeName: widget.selectedCafeName,
           consoleType: widget.consoleType,
           bookingDate: _formattedBookDate,
@@ -854,13 +896,6 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         AppLogger.d('Failed to auto-share booking with ${member.uid}: $e');
       }
     }
-  }
-
-  Map<String, dynamic>? get _pricingEngine {
-    final raw = _pricingEstimate['pricing_engine'];
-    if (raw is Map<String, dynamic>) return raw;
-    if (raw is Map) return Map<String, dynamic>.from(raw);
-    return null;
   }
 
   double _asDouble(dynamic value) {
@@ -875,14 +910,19 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     return int.tryParse(value?.toString() ?? '');
   }
 
+  String _squadMemberName(ChatUserModel member) {
+    for (final name in [member.displayName, member.username]) {
+      if (name.trim().isNotEmpty) return name.trim();
+    }
+    return 'Player';
+  }
+
   List<Map<String, dynamic>> _buildSquadMembersPayload() {
     return widget.selectedSquadMembers
         .map((member) {
-          final name = member.displayName.trim().isNotEmpty
-              ? member.displayName.trim()
-              : member.username.trim();
+          final name = _squadMemberName(member);
           final phone = member.phoneNumber.trim();
-          if (name.isEmpty || phone.isEmpty) return null;
+          if (phone.isEmpty) return null;
           return <String, dynamic>{'name': name, 'phone': phone};
         })
         .whereType<Map<String, dynamic>>()
@@ -903,13 +943,26 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     return "${widget.selectedDate.substring(0, 4)}-${widget.selectedDate.substring(4, 6)}-${widget.selectedDate.substring(6, 8)}";
   }
 
-  double calculateTotalPrice() {
-    final subtotal = calculateSubtotal();
-    final voucherDiscount = calculateDiscount();
-    final squadDiscount = _estimatedSquadDiscount;
-    final total = subtotal - voucherDiscount - squadDiscount;
-    return total < 0 ? 0.0 : total;
-  }
+  /// The backend takes neither food nor vouchers with Pay at Cafe, and a pass
+  /// covers gaming only.
+  bool get _extrasAllowed =>
+      _selectedPayment.value != 'pay_at_cafe' &&
+      _selectedPayment.value != 'none';
+
+  Voucher? get _activeVoucher => _extrasAllowed ? _appliedVoucher.value : null;
+
+  BookingBill get _bill => bookingBill(
+    estimate: _pricingEstimate,
+    timeBlocks: _selectedTimeBlockCount,
+    listedSlots: widget.selectedSlots.fold(
+      0.0,
+      (sum, slot) => sum + _asDouble(slot['price']),
+    ),
+    food: calculateCartSubtotal(),
+    voucherPercent: _activeVoucher?.discountPercentage ?? 0,
+  );
+
+  double calculateTotalPrice() => _bill.total;
 
   double _roundCurrency(double value) {
     return double.parse(value.toStringAsFixed(2));
@@ -976,12 +1029,10 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
 
   void _configureRazorpayBookingContext(List<int> bookingIds) {
     razorpayController.bookingIdList.value = bookingIds;
-    razorpayController.slotIdsList.value = widget.selectedSlots
-        .map((slot) => _asInt(slot['slot_id']))
-        .whereType<int>()
-        .toList();
+    razorpayController.bookingSlotIds = Map.of(_bookingIdToSlotId);
+    razorpayController.onBookingConfirmed = _shareBookingWithSquadMembers;
     razorpayController.cartItemsList.value = _getValidatedCartItems();
-    razorpayController.voucherCode.value = _appliedVoucher.value?.code ?? '';
+    razorpayController.voucherCode.value = _activeVoucher?.code ?? '';
     razorpayController.bookingDate.value = _formattedBookDate;
     // Surface real details on the success screen instead of blanks.
     razorpayController.setSuccessContext(
@@ -1014,39 +1065,6 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         : amount.toStringAsFixed(2);
   }
 
-  double calculateDiscount() {
-    if (_appliedVoucher.value != null) {
-      double subtotal = calculateSubtotal();
-      double discount =
-          subtotal * (_appliedVoucher.value!.discountPercentage / 100);
-      // Ensure discount doesn't exceed subtotal
-      return discount > subtotal ? subtotal : discount;
-    }
-    return 0.0;
-  }
-
-  double calculateSubtotal() {
-    return calculateSlotsSubtotal() +
-        _estimatedExtraControllerFare +
-        calculateCartSubtotal();
-  }
-
-  double calculateSlotsSubtotal() {
-    final pricingEngine = _pricingEngine;
-    if (pricingEngine != null && _selectedTimeBlockCount > 0) {
-      final basePerSlot = _asDouble(pricingEngine['slot_base_total']);
-      if (basePerSlot > 0) {
-        return basePerSlot * _selectedTimeBlockCount;
-      }
-    }
-    return widget.selectedSlots.fold(0.0, (sum, slot) {
-      double slotPrice = (slot['price'] ?? 50.0).toDouble();
-      // Ensure price is not negative
-      slotPrice = slotPrice < 0 ? 0.0 : slotPrice;
-      return sum + slotPrice;
-    });
-  }
-
   double calculateCartSubtotal() {
     return _getValidatedCartItems().fold(0.0, (sum, item) {
       double itemPrice = (item['price'] ?? 0.0).toDouble();
@@ -1061,21 +1079,9 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     });
   }
 
-  double get _estimatedSquadDiscount {
-    final pricingEngine = _pricingEngine;
-    if (pricingEngine == null || _selectedTimeBlockCount <= 0) return 0;
-    return _asDouble(pricingEngine['squad_discount_amount']) *
-        _selectedTimeBlockCount;
-  }
-
-  double get _estimatedExtraControllerFare {
-    final pricingEngine = _pricingEngine;
-    if (pricingEngine == null || _selectedTimeBlockCount <= 0) return 0;
-    return _asDouble(pricingEngine['extra_controller_total']) *
-        _selectedTimeBlockCount;
-  }
-
+  /// The cafe only sees chosen controllers on squad bookings.
   bool get _supportsControllerSelection {
+    if (!widget.isSquadBooking) return false;
     final type = widget.consoleType.toLowerCase();
     return type.contains('ps') ||
         type.contains('playstation') ||
@@ -1216,9 +1222,6 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
 
   @override
   Widget build(BuildContext context) {
-    final validatedCartItems = _getValidatedCartItems();
-    final cartSummary = _getCartItemsSummary();
-
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop || _paymentCompleted) return;
@@ -1265,8 +1268,10 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
             ),
           ],
         ),
-        body: Obx(
-          () => Stack(
+        body: Obx(() {
+          final validatedCartItems = _getValidatedCartItems();
+          final cartSummary = _getCartItemsSummary();
+          return Stack(
             children: [
               SingleChildScrollView(
                 child: Padding(
@@ -1296,7 +1301,19 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                         cartItems: validatedCartItems,
                         summaryText: cartSummary,
                       ),
-                      if (_hasFoodMenu)
+                      if (!_extrasAllowed)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Text(
+                            _selectedPayment.value == 'none'
+                                ? 'Passes cover gaming only. Order food '
+                                      'separately after booking.'
+                                : 'Food and vouchers are not available with '
+                                      'Pay in Cafe. Pay online to add them.',
+                            style: BookingText.muted(context),
+                          ),
+                        ),
+                      if (_hasFoodMenu && _extrasAllowed)
                         Padding(
                           padding: const EdgeInsets.only(top: 12),
                           child: SizedBox(
@@ -1329,6 +1346,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                         onRetryMethods: _loadPaymentMethods,
                         cafeName: widget.selectedCafeName,
                         cafeWallet: _cafeWallet,
+                        totalPrice: calculateTotalPrice(),
                         walletBalance: walletController.balance,
                         walletAppliedAmount: _walletAppliedAmountFor(
                           calculateTotalPrice(),
@@ -1344,26 +1362,25 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                             _selectedGamePass.value = null,
                       ),
                       const SizedBox(height: 1),
-                      BookingSummaryVoucherSection(
-                        voucherController: _voucherController,
-                        isLoadingVouchers: _isLoadingVouchers,
-                        availableVouchers: _availableVouchers,
-                        appliedVoucher: _appliedVoucher,
-                        isApplyingVoucher: _isApplyingVoucher,
-                        voucherError: _voucherError,
-                        onReload: _loadVouchers,
-                        onApply: _applyVoucher,
-                        onRemove: _removeVoucher,
-                        onSelectVoucher: _selectVoucher,
-                        canApplyVoucher: _canApplyVoucher,
-                      ),
+                      if (_extrasAllowed)
+                        BookingSummaryVoucherSection(
+                          voucherController: _voucherController,
+                          isLoadingVouchers: _isLoadingVouchers,
+                          availableVouchers: _availableVouchers,
+                          appliedVoucher: _appliedVoucher,
+                          isApplyingVoucher: _isApplyingVoucher,
+                          voucherError: _voucherError,
+                          onReload: _loadVouchers,
+                          onApply: _applyVoucher,
+                          onRemove: _removeVoucher,
+                          onSelectVoucher: _selectVoucher,
+                          canApplyVoucher: _canApplyVoucher,
+                        ),
                       const SizedBox(height: 1),
 
                       Obx(() {
-                        final totalPrice = calculateTotalPrice();
-                        final discount = calculateDiscount();
-                        final subtotal = calculateSubtotal();
-                        final slotsSubtotal = calculateSlotsSubtotal();
+                        final bill = _bill;
+                        final totalPrice = bill.total;
                         final cartSubtotal = calculateCartSubtotal();
                         final walletAppliedAmount = _walletAppliedAmountFor(
                           totalPrice,
@@ -1373,12 +1390,13 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
 
                         return BookingSummaryPaymentSummarySection(
                           totalPrice: totalPrice,
-                          discount: discount,
-                          subtotal: subtotal,
-                          slotsSubtotal: slotsSubtotal,
+                          discount: bill.voucherDiscount,
+                          subtotal:
+                              bill.slots + bill.controllers + cartSubtotal,
+                          slotsSubtotal: bill.slots,
                           cartSubtotal: cartSubtotal,
-                          squadDiscountAmount: _estimatedSquadDiscount,
-                          extraControllerFare: _estimatedExtraControllerFare,
+                          squadDiscountAmount: bill.squadDiscount,
+                          extraControllerFare: bill.controllers,
                           walletAppliedAmount: walletAppliedAmount,
                           remainingGatewayAmount: remainingGatewayAmount,
                           remainingAmountLabel:
@@ -1401,12 +1419,13 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                 status: _paymentStatus.value,
               ),
             ],
-          ),
-        ),
+          );
+        }),
         bottomBar: Obx(() {
           final isProcessing =
               _isProcessingPayment.value ||
               _isCheckingMethods.value ||
+              _isLoadingPricingEstimate.value ||
               _stage.value == PaymentStage.creatingBooking ||
               _stage.value == PaymentStage.debitingWallet ||
               _stage.value == PaymentStage.initiatingGateway ||
@@ -1471,7 +1490,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                 _showGamePassSelectionDialog();
               } else if (_selectedPayment.value == 'pay_at_cafe') {
                 handleBooking(
-                  isVoucherApplied: _appliedVoucher.value != null,
+                  isVoucherApplied: _activeVoucher != null,
                   useWallet: false,
                   isGamePass: false,
                   selectedPassId: null,
@@ -1479,7 +1498,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
                 );
               } else {
                 handleBooking(
-                  isVoucherApplied: _appliedVoucher.value != null,
+                  isVoucherApplied: _activeVoucher != null,
                   useWallet: _selectedPayment.value == 'wallet',
                   useCafeWallet: _selectedPayment.value == 'cafe_wallet',
                   isGamePass: false,
@@ -1533,9 +1552,8 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     }
 
     // Check if 100% voucher is applied and validate slot count
-    if (_appliedVoucher.value != null &&
-        _isHundredPercentVoucher(_appliedVoucher.value!)) {
-      if (!_canApplyVoucher(_appliedVoucher.value!)) {
+    if (_activeVoucher != null && _isHundredPercentVoucher(_activeVoucher!)) {
+      if (!_canApplyVoucher(_activeVoucher!)) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
@@ -1551,12 +1569,22 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     if (widget.isSquadBooking) {
       final expectedMembers = _playerCount > 0 ? _playerCount - 1 : 0;
       if (_buildSquadMembersPayload().length != expectedMembers) {
+        final leftOut = widget.selectedSquadMembers
+            .where((member) => member.phoneNumber.trim().isEmpty)
+            .map(_squadMemberName)
+            .join(', ');
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Each squad member must have a valid phone number before continuing.',
+              leftOut.isEmpty
+                  ? 'Your squad does not match the player count. Go back and '
+                        'choose ${expectedMembers == 1 ? '1 friend' : '$expectedMembers friends'}.'
+                  : '$leftOut cannot be added: no phone number on their '
+                        'profile. Ask them to add one, or go back and pick '
+                        'someone else.',
             ),
             backgroundColor: Colors.red,
+            duration: const Duration(seconds: 6),
           ),
         );
         return false;
@@ -1566,8 +1594,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     // Check if total price is valid
     double totalPrice = calculateTotalPrice();
     final hasFullDiscount =
-        _appliedVoucher.value != null &&
-        _isHundredPercentVoucher(_appliedVoucher.value!);
+        _activeVoucher != null && _isHundredPercentVoucher(_activeVoucher!);
     if (totalPrice.isNaN ||
         totalPrice < 0 ||
         (totalPrice == 0 && !hasFullDiscount)) {
@@ -1582,7 +1609,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
 
     // Check if cart items have valid data
     final validatedItems = _getValidatedCartItems();
-    if (validatedItems.length != _cartItems.length) {
+    if (_extrasAllowed && validatedItems.length != _cartItems.length) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -1823,6 +1850,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
   }
 
   List<Map<String, dynamic>> _getValidatedCartItems() {
+    if (!_extrasAllowed) return const [];
     return _cartItems.where((item) {
       // Filter out items with invalid data
       if (item['name'] == null || item['name'].toString().isEmpty) {
@@ -2190,6 +2218,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     _clearErrorState();
 
     // Start loading state
+    _bookingIdToSlotId = {};
     _isProcessingPayment(true);
     _isStartingBooking = false;
     _stage.value = PaymentStage.creatingBooking;
@@ -2492,6 +2521,7 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
     String? userPassId,
     required double totalPrice,
   }) async {
+    var confirmed = false;
     try {
       // Parse cart items to ExtraServiceItem format
       List<ExtraServiceItem> extraServices = [];
@@ -2514,28 +2544,23 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         'Confirm booking request -> payment_mode=$paymentMode, booking_ids=$bookingIds, book_date=$_formattedBookDate',
       );
 
-      await _remoteRepo
-          .confirmBooking(
-            bookingIds: bookingIds,
-            paymentId:
-                "${paymentMode.toUpperCase()}_${DateTime.now().millisecondsSinceEpoch}",
-            bookDate: _formattedBookDate,
-            paymentMode: paymentMode,
-            voucherCode: voucherCode,
-            isGamePass: isGamePass,
-            extraServices: extraServices,
-            userPassId: userPassId,
-            squadDetails: _buildSquadDetailsPayload(),
-            suggestedExtraControllerQty: _supportsControllerSelection
-                ? _suggestedExtraControllerQty
-                : null,
-          )
-          .timeout(
-            const Duration(seconds: 45),
-            onTimeout: () => throw TimeoutException(
-              'Booking confirmation timed out. Please try again.',
-            ),
-          );
+      // The repository bounds each attempt and repeats it with this same ID.
+      await _remoteRepo.confirmBooking(
+        bookingIds: bookingIds,
+        paymentId:
+            "${paymentMode.toUpperCase()}_${DateTime.now().millisecondsSinceEpoch}",
+        bookDate: _formattedBookDate,
+        paymentMode: paymentMode,
+        voucherCode: voucherCode,
+        isGamePass: isGamePass,
+        extraServices: extraServices,
+        userPassId: userPassId,
+        squadDetails: _buildSquadDetailsPayload(),
+        suggestedExtraControllerQty: _supportsControllerSelection
+            ? _suggestedExtraControllerQty
+            : null,
+      );
+      confirmed = true;
 
       debugPrint(
         'Confirm booking success -> payment_mode=$paymentMode, booking_ids=$bookingIds',
@@ -2683,24 +2708,19 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
         'Confirm booking failed -> payment_mode=$paymentMode, booking_ids=$bookingIds, error=$e',
       );
 
-      // Release each booking if confirmation fails
-      for (final bookingId in bookingIds) {
-        try {
-          final slotId = _bookingIdToSlotId[bookingId] ?? bookingId;
-          await _remoteRepo.releaseBooking(
-            bookings: BookingModel(
-              slotId: slotId,
-              bookingId: bookingId,
-              bookDate: DateTime.now().toIso8601String(),
-            ),
-          );
-        } catch (releaseError) {
-          AppLogger.d('Error releasing booking $bookingId: $releaseError');
-        }
+      if (confirmed) {
+        // Only the follow-up failed; the booking itself is fine.
+        Get.offAllNamed('/home', arguments: {'tabIndex': 3});
+        return;
       }
 
       // Parse error message properly
-      String errorMessage = _parseErrorMessage(e);
+      // Without a clear refusal the server may still have confirmed it.
+      final refused = isClearRefusal(e);
+      String errorMessage = refused
+          ? _parseErrorMessage(e)
+          : 'We could not check whether your booking was confirmed. Look in '
+                'My Bookings before you try again.';
       segmentService.onPaymentFailed(
         reason: errorMessage,
         paymentGateway: paymentMode,
@@ -2727,7 +2747,11 @@ class _BookingSummaryScreenState extends State<BookingSummaryScreen>
       }
 
       _paymentStatus.value = 'Failed to confirm booking';
-      await _failPaymentFlow(errorMessage, fromWallet: paymentMode == 'wallet');
+      await _failPaymentFlow(
+        errorMessage,
+        fromWallet: paymentMode == 'wallet',
+        releaseHolds: refused,
+      );
     }
   }
 

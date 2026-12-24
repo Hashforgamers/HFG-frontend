@@ -33,4 +33,22 @@ void main() {
 
     expect(live, isNull);
   });
+
+  test('a booking is live on its day of play only', () {
+    LiveSessionBooking? booking(String date) =>
+        LiveSessionBooking.fromPastBooking({
+          'booking_id': 1,
+          'status': 'confirmed',
+          'book_date': date,
+          'created_at': '2026-10-05T10:00:00',
+          'updated_at': '2026-10-09T10:00:00',
+          'slot': {
+            'time': {'start_time': '10:00:00', 'end_time': '11:00:00'},
+          },
+        });
+
+    expect(booking('2026-10-02')!.startAt, DateTime(2026, 10, 2, 10));
+    expect(booking('20261002')!.startAt, DateTime(2026, 10, 2, 10));
+    expect(booking(''), isNull);
+  });
 }

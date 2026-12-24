@@ -1,4 +1,3 @@
-import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_info_section.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -10,7 +9,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:hash/app/modules/arena/controllers/cafe_controller.dart';
 import 'package:hash/app/modules/arena/utils/arena_games_extractor.dart';
-import 'package:hash/app/modules/arena/views/arena_view_detailed.dart';
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/app/modules/arena/views/search_result/cafe_search_skeleton.dart';
 import 'package:hash/app/modules/arena/views/search_result/search_result_card.dart';
 import 'package:hash/app/modules/arena/views/search_result/search_result_empty_state.dart';
@@ -184,135 +184,6 @@ class _SearchResultState extends State<SearchResult> {
 
   double _deg2rad(double d) => d * math.pi / 180.0;
 
-  String _formatTimeForDisplay(String timeStr) {
-    try {
-      final t = timeStr.trim();
-      if (t.toUpperCase().contains('AM') || t.toUpperCase().contains('PM')) {
-        final parts = t.split(RegExp(r'\s+'));
-        final time = parts.first;
-        final period = parts.last.toUpperCase();
-        final tp = time.split(':');
-        var h = int.parse(tp[0]);
-        final m = tp.length > 1 ? int.parse(tp[1]) : 0;
-        if (period == 'PM' && h != 12) h += 12;
-        if (period == 'AM' && h == 12) h = 0;
-        return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
-      }
-      final p = t.split(':');
-      if (p.length >= 2) return '${p[0]}:${p[1]}';
-      return t;
-    } catch (_) {
-      return timeStr;
-    }
-  }
-
-  int? _parseMinutesSinceMidnight(String timeStr) {
-    try {
-      final t = _formatTimeForDisplay(timeStr);
-      final parts = t.split(':');
-      final h = int.parse(parts[0]);
-      final m = int.parse(parts[1]);
-      return h * 60 + m;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  bool _isCurrentlyOpen(Map<String, dynamic> cafe) {
-    final open = cafe['opening_time']?.toString() ?? '';
-    final close = cafe['closing_time']?.toString() ?? '';
-    if (open.isEmpty || close.isEmpty) return false;
-    final o = _parseMinutesSinceMidnight(open);
-    final c = _parseMinutesSinceMidnight(close);
-    if (o == null || c == null) return false;
-
-    final now = DateTime.now();
-    final cur = now.hour * 60 + now.minute;
-
-    if (c < o) {
-      // e.g. 23:00–02:00
-      return cur >= o || cur <= c;
-    }
-    return cur >= o && cur <= c;
-  }
-
-  bool _isShopOpen(Map<String, dynamic> cafe) {
-    final apiFlagKeys = [
-      'shop_open',
-      'is_open',
-      'isOpen',
-      'open_close_flag',
-      'currently_open',
-      'is_available',
-    ];
-    for (final key in apiFlagKeys) {
-      final parsed = _parseApiBool(cafe[key]);
-      if (parsed != null) {
-        return parsed;
-      }
-    }
-
-    final status = cafe['status']?.toString().toLowerCase();
-    if (status != null) {
-      if (status == 'active' ||
-          status == 'verified' ||
-          status == 'open' ||
-          status == 'operational') {
-        return true;
-      }
-      if (status == 'pending_verification') {
-        return _isCurrentlyOpen(cafe);
-      }
-      if (status == 'closed' || status == 'inactive') {
-        return false;
-      }
-    }
-
-    return _isCurrentlyOpen(cafe);
-  }
-
-  bool? _parseApiBool(dynamic value) {
-    if (value == null) return null;
-    if (value is bool) return value;
-    if (value is num) return value == 1;
-    if (value is String) {
-      final v = value.trim().toLowerCase();
-      if (v == 'true' || v == '1' || v == 'yes' || v == 'open') return true;
-      if (v == 'false' || v == '0' || v == 'no' || v == 'closed') {
-        return false;
-      }
-    }
-    return null;
-  }
-
-  String _safeAddress(Map<String, dynamic> cafe) {
-    // 1) location.address (string)
-    final locMap = cafe['location'];
-    if (locMap is Map && locMap['address'] is String) {
-      return locMap['address'];
-    }
-    // 2) address { addressLine1, addressLine2, city, state, pincode }
-    final addrMap = cafe['address'];
-    if (addrMap is Map) {
-      final line1 = (addrMap['addressLine1'] ?? '').toString();
-      final line2 = (addrMap['addressLine2'] ?? '').toString();
-      final city = (addrMap['city'] ?? '').toString();
-      final state = (addrMap['state'] ?? '').toString();
-      final pin = (addrMap['pincode'] ?? '').toString();
-      final parts = [
-        line1,
-        line2,
-        city,
-        state,
-        pin,
-      ].where((e) => e.isNotEmpty).toList();
-      if (parts.isNotEmpty) return parts.join(', ');
-    }
-    // 3) direct string
-    if (addrMap is String && addrMap.isNotEmpty) return addrMap;
-    return 'Address not available';
-  }
-
   String _pickImage(Map<String, dynamic> cafe, int index) {
     final cover = cafe['cover'];
     if (cover is String && cover.isNotEmpty) return cover;
@@ -440,9 +311,6 @@ class _SearchResultState extends State<SearchResult> {
 
     addFrom(cafe['games'], limit: 6);
 
-    if (normalized.isEmpty) {
-      normalized.addAll(['Gaming PCs', 'High-Speed Internet', 'Gaming Setup']);
-    }
     return normalized.take(6).toList();
   }
 
@@ -495,13 +363,18 @@ class _SearchResultState extends State<SearchResult> {
       _cafeController.cybercafes.cast<Map<String, dynamic>>(),
     );
 
-    // search client-side (name/address)
+    // search client-side (name/address/games)
     if (_currentQuery.isNotEmpty) {
       final q = _currentQuery.trim().toLowerCase();
       results = results.where((cafe) {
         final name = (cafe['cafe_name'] ?? '').toString().toLowerCase();
-        final addr = _safeAddress(cafe).toLowerCase();
-        return name.contains(q) || addr.contains(q);
+        final addr = cafeAddress(cafe).toLowerCase();
+        return name.contains(q) ||
+            addr.contains(q) ||
+            extractArenaAvailableGames(
+              cafe,
+              limit: 1000,
+            ).any((game) => game.toLowerCase().contains(q));
       }).toList();
     }
 
@@ -520,7 +393,7 @@ class _SearchResultState extends State<SearchResult> {
                 (cafe['cafe_name']?.toString().toLowerCase().contains('cafe') ??
                     false);
           case 'Open Now':
-            return _isShopOpen(cafe);
+            return cafeOpenState(cafe).isOpen;
           case 'Nearby':
             // keep all for now; we will sort by distance below
             return true;
@@ -771,14 +644,12 @@ class _SearchResultState extends State<SearchResult> {
   }
 
   Widget _buildResultCard(Map<String, dynamic> cafe, int index) {
-    final isOpen = _isShopOpen(cafe);
     final imageUrl = _pickImage(cafe, index);
-    final address = _safeAddress(cafe);
+    final address = cafeAddress(cafe);
     final feats = _resultHighlights(cafe);
     final (dist, eta) = _distanceLabel(cafe);
     final title = (cafe['cafe_name'] ?? 'Unknown Cafe').toString();
     final type = (cafe['type'] ?? 'Gaming').toString();
-    const rating = 4.5; // TODO: plug real rating when API provides
 
     return SearchResultCard(
       title: title,
@@ -786,69 +657,38 @@ class _SearchResultState extends State<SearchResult> {
       imageUrl: imageUrl,
       address: address,
       features: feats,
-      isOpen: isOpen,
+      openState: cafeOpenState(cafe),
       distanceLabel: dist,
       etaLabel: eta,
-      rating: rating,
-      onViewDetails: isOpen
-          ? () {
-              final images = cafe['images'];
-              List<dynamic> imagesList = [];
-              if (images is List) {
-                imagesList = images;
-              } else if (images is String && images.isNotEmpty) {
-                imagesList = [
-                  {'url': images},
-                ];
-              }
-              if (imagesList.isEmpty) {
-                imagesList = [
-                  {'url': _pickImage(cafe, index)},
-                ];
-              }
-
-              final featsAll = _features(cafe);
-              final availableGames = extractArenaAvailableGames(cafe);
-
-              Get.to(
-                () => ArenaDetailView(
-                  images: imagesList,
-                  title: title,
-                  address: address,
-                  openingHours: cafeHoursFromApi(cafe),
-                  availableGames: availableGames,
-                  amenities: featsAll,
-                  phone:
-                      (cafe['phone'] ??
-                              cafe['contact_number'] ??
-                              'Phone not available')
-                          .toString(),
-                  email: (cafe['email'] ?? 'Email not available').toString(),
-                  ownerName: (cafe['owner_name'] ?? 'Owner not available')
-                      .toString(),
-                  reviews: const ['Great place!', 'Loved it!'],
-                  vendorId: cafe['vendor_id'],
-                ),
-              );
-              final cafeId = (cafe['vendor_id'] ?? '').toString();
-              unawaited(
-                _segmentService.onGamingCafeViewed(
-                  cafeId: cafeId,
-                  cafeName: title,
-                  location: address,
-                  availableGames: availableGames,
-                  email: (cafe['email'] ?? '').toString(),
-                ),
-              );
-              unawaited(
-                _fbEventsService.onGamingCafeViewed(
-                  cafeId: cafeId,
-                  location: address,
-                  availableGames: availableGames,
-                ),
-              );
-            }
-          : null,
+      onViewDetails: () {
+        final images = cafe['images'];
+        openCafe(
+          cafe,
+          images: images is List && images.isNotEmpty
+              ? images
+              : [
+                  {'url': imageUrl},
+                ],
+        );
+        final cafeId = (cafe['vendor_id'] ?? '').toString();
+        final availableGames = extractArenaAvailableGames(cafe);
+        unawaited(
+          _segmentService.onGamingCafeViewed(
+            cafeId: cafeId,
+            cafeName: title,
+            location: address,
+            availableGames: availableGames,
+            email: (cafe['email'] ?? '').toString(),
+          ),
+        );
+        unawaited(
+          _fbEventsService.onGamingCafeViewed(
+            cafeId: cafeId,
+            location: address,
+            availableGames: availableGames,
+          ),
+        );
+      },
     );
   }
 }

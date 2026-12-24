@@ -27,6 +27,9 @@ class BookingScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? cartItems;
   final bool isSquadBooking;
   final int requiredConsoleCount;
+
+  /// The cafe is shut today, so the first day offered is tomorrow.
+  final bool closedToday;
   final List<ChatUserModel> selectedSquadMembers;
 
   /// Game-specific rate card picked before this screen (e.g. GTA 6); null = standard.
@@ -45,6 +48,7 @@ class BookingScreen extends StatefulWidget {
     required this.cartItems,
     this.isSquadBooking = false,
     this.requiredConsoleCount = 1,
+    this.closedToday = false,
     this.selectedSquadMembers = const <ChatUserModel>[],
     this.pricingCard,
     this.onSquadTap,
@@ -61,8 +65,8 @@ class _BookingScreenState extends State<BookingScreen>
   final FbEventsService _fbEventsService = locator<FbEventsService>();
   final AnalyticsService _analytics = locator<AnalyticsService>();
   final RemoteRepoInterface _remoteRepo = locator<RemoteRepoInterface>();
-  String selectedDate = DateFormat('yyyyMMdd').format(DateTime.now());
-  String selectedDateText = DateFormat('dd MMM, yyyy').format(DateTime.now());
+  late String selectedDate = DateFormat('yyyyMMdd').format(_firstDay);
+  late String selectedDateText = DateFormat('dd MMM, yyyy').format(_firstDay);
   bool _loggedNoSlots = false;
   bool _loggedSoldOut = false;
   final Set<String> _almostFullLoggedSlots = <String>{};
@@ -70,6 +74,16 @@ class _BookingScreenState extends State<BookingScreen>
   bool _isLoadingPricingEstimate = false;
   bool _isOpeningSummary = false;
   Map<String, dynamic>? _pricingEstimate;
+
+  /// The first day this cafe can be booked for.
+  DateTime get _firstDay {
+    final today = DateTime.now();
+    return DateTime(
+      today.year,
+      today.month,
+      today.day + (widget.closedToday ? 1 : 0),
+    );
+  }
 
   int get _requiredSelectionCount =>
       widget.requiredConsoleCount > 0 ? widget.requiredConsoleCount : 1;
@@ -101,6 +115,12 @@ class _BookingScreenState extends State<BookingScreen>
     if (state == AppLifecycleState.resumed) _refreshSlotsKeepingSelection();
   }
 
+  /// Null when the cafe set no price; such a slot cannot be booked.
+  double? _slotPrice(Map<String, dynamic> slot) {
+    final price = _asDouble(slot['single_slot_price']);
+    return price > 0 ? price : null;
+  }
+
   bool _slotBookable(Map<String, dynamic> slot, int consolesNeeded) {
     final available = slot['is_available'] ?? slot['isAvailable'] ?? false;
     final count =
@@ -108,7 +128,10 @@ class _BookingScreenState extends State<BookingScreen>
         slot['availableSlot'] ??
         slot['available_slots'] ??
         0;
-    return available == true && count is num && count >= consolesNeeded;
+    return available == true &&
+        count is num &&
+        count >= consolesNeeded &&
+        _slotPrice(slot) != null;
   }
 
   /// Re-fetches slots and keeps only selections still bookable.
@@ -201,11 +224,10 @@ class _BookingScreenState extends State<BookingScreen>
     return 'PC';
   }
 
-  /// Get the console label for a specific index
-  String getConsoleLabel(int index) {
-    final consoleType = getConsoleType();
-    return '$consoleType${index + 1}';
-  }
+  /// The cafe hands out the real station on arrival, so none is named here.
+  String get _anyConsoleLabel => _requiredSelectionCount == 1
+      ? 'Any ${getConsoleType()}'
+      : '$_requiredSelectionCount ${getConsoleType()}s';
 
   String _consoleCollectionLabel(int count) {
     final consoleType = getConsoleType();
@@ -545,8 +567,8 @@ class _BookingScreenState extends State<BookingScreen>
   Future<void> _openCalendar() async {
     final DateTime? pickedDate = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
-      firstDate: DateTime.now(),
+      initialDate: _firstDay,
+      firstDate: _firstDay,
       lastDate: DateTime.now().add(const Duration(days: 30)),
       builder: (context, child) {
         return Theme(
@@ -594,9 +616,11 @@ class _BookingScreenState extends State<BookingScreen>
               day: day,
               isToday: index == 0,
               selected: selected,
-              onTap: () {
-                if (!selected) _pickDate(day);
-              },
+              onTap: index == 0 && widget.closedToday
+                  ? null
+                  : () {
+                      if (!selected) _pickDate(day);
+                    },
             );
           },
         ),
@@ -608,30 +632,14 @@ class _BookingScreenState extends State<BookingScreen>
     final visibleSlotIndices = _getVisibleSlotIndices();
     final isCurrentDate =
         selectedDate == DateFormat('yyyyMMdd').format(DateTime.now());
-    final availableSlots = visibleSlotIndices
+    final openSlots = visibleSlotIndices
         .map((index) => controller.slots[index])
-        .where((slot) {
-          final bool isAvailable =
-              slot['is_available'] ?? slot['isAvailable'] ?? false;
-          final bool isTimeAvailable = isCurrentDate
-              ? controller.isSlotAvailableNow(slot)
-              : true;
-          final int availableConsoles =
-              slot['available_slot'] ??
-              slot['availableSlot'] ??
-              slot['available_slots'] ??
-              0;
-          return isAvailable && isTimeAvailable && availableConsoles > 0;
-        })
-        .toList();
-    final totalAvailableConsoles = availableSlots.fold<int>(0, (sum, slot) {
-      final int availableConsoles =
-          slot['available_slot'] ??
-          slot['availableSlot'] ??
-          slot['available_slots'] ??
-          0;
-      return sum + availableConsoles;
-    });
+        .where(
+          (slot) =>
+              _slotBookable(slot, _requiredSelectionCount) &&
+              (!isCurrentDate || controller.isSlotAvailableNow(slot)),
+        )
+        .length;
     final discountPercent = _asDouble(
       _squadDetailsEstimate?['discount_percent'],
     );
@@ -652,8 +660,8 @@ class _BookingScreenState extends State<BookingScreen>
                 ),
               ),
               BookingStatusPill(
-                label: '$totalAvailableConsoles open',
-                tone: totalAvailableConsoles > 0
+                label: '$openSlots ${openSlots == 1 ? 'slot' : 'slots'} open',
+                tone: openSlots > 0
                     ? BookingPillTone.success
                     : BookingPillTone.danger,
                 icon: Icons.bolt_rounded,
@@ -712,8 +720,12 @@ class _BookingScreenState extends State<BookingScreen>
     final bool isTimeAvailable = isCurrentDate
         ? controller.isSlotAvailableNow(slot)
         : true;
+    final bool hasPrice = _slotPrice(slot) != null;
     final bool isSelectable =
-        isApiAvailable && isTimeAvailable && availablePCs > 0;
+        isApiAvailable &&
+        isTimeAvailable &&
+        availablePCs >= _requiredSelectionCount &&
+        hasPrice;
     final startTime = (slot['start_time'] ?? '').toString();
     final slotKey = '${selectedDate}_$startTime';
     if (availablePCs > 0 &&
@@ -787,19 +799,7 @@ class _BookingScreenState extends State<BookingScreen>
             ),
             if (isSelectable) ...[
               const SizedBox(height: 10),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: List.generate(
-                    availablePCs,
-                    (pcIndex) => buildPCSlotRow(
-                      pcIndex: pcIndex + 1,
-                      timeIndex: index,
-                      slotId: slot['slot_id'] ?? slot['id'],
-                    ),
-                  ),
-                ),
-              ),
+              _slotChip(index),
             ] else if (availablePCs > 0 &&
                 !isTimeAvailable &&
                 isCurrentDate) ...[
@@ -816,11 +816,20 @@ class _BookingScreenState extends State<BookingScreen>
                 text: 'This slot is sold out',
                 tone: BookingPillTone.danger,
               ),
+            ] else if (!hasPrice) ...[
+              const SizedBox(height: 12),
+              _slotNotice(
+                icon: Icons.info_outline_rounded,
+                text: 'The cafe has not set a price for this slot yet',
+                tone: BookingPillTone.warning,
+              ),
             ] else ...[
               const SizedBox(height: 12),
               _slotNotice(
                 icon: Icons.info_outline_rounded,
-                text: 'No ${getConsoleType()}s available for this slot',
+                text: availablePCs > 0
+                    ? 'Only $availablePCs left, your squad needs $_requiredSelectionCount'
+                    : 'No ${getConsoleType()}s available for this slot',
                 tone: BookingPillTone.danger,
               ),
             ],
@@ -866,50 +875,29 @@ class _BookingScreenState extends State<BookingScreen>
     );
   }
 
-  Widget buildPCSlotRow({
-    required int pcIndex,
-    required int timeIndex,
-    required int slotId,
-  }) {
+  /// Picks or drops a time slot for every console of this booking.
+  Widget _slotChip(int timeIndex) {
     return Obx(() {
       final isSelected =
-          controller.selectedSlots[pcIndex]?.contains(timeIndex) ?? false;
+          controller.selectedSlots[1]?.contains(timeIndex) ?? false;
 
       return Semantics(
         button: true,
         selected: isSelected,
-        label:
-            '${getConsoleLabel(pcIndex - 1)}${isSelected ? ', selected' : ''}',
+        label: '$_anyConsoleLabel${isSelected ? ', selected' : ''}',
         child: GestureDetector(
           onTap: () {
             HapticFeedback.selectionClick();
-            final selectedConsoleCount = _getSelectedConsoleCount();
-            final isNewConsoleSelection =
-                !(controller.selectedSlots.containsKey(pcIndex) &&
-                    (controller.selectedSlots[pcIndex]?.isNotEmpty ?? false));
-            if (isSelected) {
-              controller.selectedSlots[pcIndex]?.remove(timeIndex);
-              if (controller.selectedSlots[pcIndex]?.isEmpty ?? true) {
-                controller.selectedSlots.remove(pcIndex);
+            for (var pc = 1; pc <= _requiredSelectionCount; pc++) {
+              final times = controller.selectedSlots[pc] ?? <int>[];
+              isSelected ? times.remove(timeIndex) : times.add(timeIndex);
+              if (times.isEmpty) {
+                controller.selectedSlots.remove(pc);
+              } else {
+                controller.selectedSlots[pc] = times;
               }
-            } else {
-              if (isNewConsoleSelection &&
-                  selectedConsoleCount > 0 &&
-                  !_isAllowedTimeForNewConsole(timeIndex)) {
-                _showSlotAlignmentHint();
-                return;
-              }
-              if (isNewConsoleSelection &&
-                  selectedConsoleCount >= _requiredSelectionCount) {
-                _showSelectionCountError(
-                  'You can only select $_requiredSelectionCount ${_consoleCollectionLabel(_requiredSelectionCount)} for this booking.',
-                );
-                return;
-              }
-              controller.selectedSlots[pcIndex] =
-                  controller.selectedSlots[pcIndex] ?? [];
-              controller.selectedSlots[pcIndex]?.add(timeIndex);
-              // message = 'Slot selected for ${getConsoleLabel(pcIndex - 1)}';
+            }
+            if (!isSelected) {
               _segmentService.onCustomEvent('Cafe Slot Selected', {
                 'cafe_id': widget.vendorId.toString(),
                 'slot_time': selectedDateText,
@@ -927,18 +915,11 @@ class _BookingScreenState extends State<BookingScreen>
                     'game_id': widget.gameId,
                     'console_type': widget.consoleType,
                     'slot_date': selectedDate,
-                    'selection_count': _getSelectedConsoleCount() + 1,
+                    'selection_count': _getSelectedConsoleCount(),
                   },
                 ),
               );
             }
-
-            // Fluttertoast.showToast(
-            //   msg: message,
-            //   backgroundColor: Colors.black,
-            //   textColor: Colors.white,
-            //   fontSize: 14,
-            // );
 
             controller.selectedSlots.refresh();
           },
@@ -974,7 +955,7 @@ class _BookingScreenState extends State<BookingScreen>
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  getConsoleLabel(pcIndex - 1),
+                  _anyConsoleLabel,
                   style: GoogleFonts.inter(
                     color: isSelected
                         ? BookingColors.textOnAccent
@@ -1015,7 +996,7 @@ class _BookingScreenState extends State<BookingScreen>
           for (var timeIndex in timeIndices) {
             if (timeIndex < controller.slots.length) {
               final slot = controller.slots[timeIndex];
-              totalPrice += (slot['single_slot_price'] ?? 50).toDouble();
+              totalPrice += _slotPrice(slot) ?? 0;
             }
           }
         });
@@ -1038,7 +1019,7 @@ class _BookingScreenState extends State<BookingScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${Money.symbol}${totalPrice.toInt()}',
+                        Money.format(totalPrice),
                         style: GoogleFonts.inter(
                           color: BookingColors.textPrimary,
                           fontSize: 24,
@@ -1188,14 +1169,6 @@ class _BookingScreenState extends State<BookingScreen>
       return;
     }
 
-    final incompleteSlotTimes = _getIncompleteSlotTimes();
-    if (incompleteSlotTimes.isNotEmpty) {
-      _showSelectionCountError(
-        'Complete ${incompleteSlotTimes.first} for all $_requiredSelectionCount setups, or remove that partial slot.',
-      );
-      return;
-    }
-
     // Availability can change any second: re-check right before checkout.
     setState(() => _isOpeningSummary = true);
     final stillValid = await _refreshSlotsKeepingSelection();
@@ -1224,11 +1197,11 @@ class _BookingScreenState extends State<BookingScreen>
         final slot = controller.slots[timeIndex];
         selectedSlotDetails.add({
           "pc_index": pcIndex,
-          "console_label": getConsoleLabel(pcIndex - 1),
+          "console_label": 'Any ${getConsoleType()}',
           "slot_id": slot['slot_id'] ?? slot['id'],
           "start_time": slot['start_time'],
           "end_time": slot['end_time'],
-          "price": slot['single_slot_price'] ?? 50,
+          "price": _slotPrice(slot),
           if (widget.pricingCard != null) ...{
             "pricing_profile": widget.pricingCard!['profile'],
             "pricing_revision": widget.pricingCard!['revision'],
@@ -1332,44 +1305,6 @@ class _BookingScreenState extends State<BookingScreen>
         .length;
   }
 
-  bool _isAllowedTimeForNewConsole(int timeIndex) {
-    for (final selectedTimeIndices in controller.selectedSlots.values) {
-      if (selectedTimeIndices.contains(timeIndex)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  List<String> _getIncompleteSlotTimes() {
-    final Map<int, int> selectionCountsByTimeIndex = <int, int>{};
-
-    for (final timeIndices in controller.selectedSlots.values) {
-      for (final timeIndex in timeIndices) {
-        selectionCountsByTimeIndex.update(
-          timeIndex,
-          (value) => value + 1,
-          ifAbsent: () => 1,
-        );
-      }
-    }
-
-    final List<String> incompleteTimes = <String>[];
-    for (final entry in selectionCountsByTimeIndex.entries) {
-      if (entry.value == _requiredSelectionCount) {
-        continue;
-      }
-      if (entry.key < 0 || entry.key >= controller.slots.length) {
-        continue;
-      }
-
-      final slot = controller.slots[entry.key];
-      incompleteTimes.add('${slot['start_time']} - ${slot['end_time']}');
-    }
-
-    return incompleteTimes;
-  }
-
   void _showSelectionCountError(String message) {
     HapticFeedback.mediumImpact();
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -1382,24 +1317,6 @@ class _BookingScreenState extends State<BookingScreen>
           backgroundColor: Colors.red,
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 2),
-        ),
-      );
-  }
-
-  void _showSlotAlignmentHint() {
-    HapticFeedback.heavyImpact();
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Select the same slot time as your previous setup, then add more time if needed.',
-          ),
-          backgroundColor: Colors.red,
-          behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 2),
         ),
       );
   }
@@ -1417,23 +1334,29 @@ class _DateChip extends StatelessWidget {
   final DateTime day;
   final bool isToday;
   final bool selected;
-  final VoidCallback onTap;
+
+  /// Null when the cafe is closed that day.
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final weekday = DateFormat('EEE').format(day).toUpperCase();
     final dayNum = DateFormat('d').format(day);
+    final closed = onTap == null;
     return Semantics(
       button: true,
+      enabled: !closed,
       selected: selected,
       label:
           '${isToday ? 'Today' : DateFormat('EEEE').format(day)}, '
-          '${DateFormat('d MMMM').format(day)}',
+          '${DateFormat('d MMMM').format(day)}${closed ? ', closed' : ''}',
       child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
+        onTap: closed
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           width: 56,
@@ -1460,7 +1383,11 @@ class _DateChip extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
-                isToday ? 'TODAY' : weekday,
+                closed
+                    ? 'CLOSED'
+                    : isToday
+                    ? 'TODAY'
+                    : weekday,
                 style: GoogleFonts.inter(
                   color: selected
                       ? BookingColors.textOnAccent.withValues(alpha: 0.8)
@@ -1476,6 +1403,8 @@ class _DateChip extends StatelessWidget {
                 style: GoogleFonts.inter(
                   color: selected
                       ? BookingColors.textOnAccent
+                      : closed
+                      ? BookingColors.textMuted
                       : BookingColors.textPrimary,
                   fontSize: 18,
                   fontWeight: FontWeight.w800,

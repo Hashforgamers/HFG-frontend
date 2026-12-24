@@ -72,6 +72,8 @@ abstract class RemoteRepoInterface {
     required bool squadEnabled,
     required int playerCount,
     int? suggestedExtraControllerQty,
+    String? bookDate,
+    List<int> slotIds = const [],
   });
 
   // Address related methods
@@ -152,6 +154,12 @@ abstract class RemoteRepoInterface {
   });
 
   Future<String> releaseBooking({required BookingModel bookings});
+
+  /// Cancels the gamer's own bookings. Pass every booking of one checkout.
+  Future<Map<String, dynamic>> cancelBookings({
+    required List<int> bookingIds,
+    required String reason,
+  });
 
   Future<Map<String, dynamic>> createCafeReview({
     required int vendorId,

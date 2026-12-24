@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/features/mini_games/snakes_ladders/snl_match_screen.dart';
 import 'package:hash/config/feature_flags.dart';
 import 'package:hash/features/mini_games/flappy_birds/Layouts/Pages/page_start_screen.dart';
@@ -286,6 +287,8 @@ class DeepLinkService extends GetxController {
     return switch (destination.type) {
       DeepLinkType.unknown => false,
       DeepLinkType.shop || DeepLinkType.teamInvite || DeepLinkType.game => true,
+      DeepLinkType.booking => true,
+      DeepLinkType.cafe => int.tryParse(destination.id ?? '') != null,
       final type => _routeFor(type) != AppRoutes.HOME,
     };
   }
@@ -400,6 +403,22 @@ class DeepLinkService extends GetxController {
         await WidgetsBinding.instance.endOfFrame;
       }
       await openStoreLink(destination.id!, destination.secondaryId);
+      return;
+    }
+    final cafeId = destination.type == DeepLinkType.cafe
+        ? int.tryParse(destination.id ?? '')
+        : null;
+    if (cafeId != null) {
+      if (replaceStack || Get.currentRoute == AppRoutes.SPLASH) {
+        Get.offAllNamed(AppRoutes.HOME);
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      await openCafeById(cafeId);
+      return;
+    }
+    if (destination.type == DeepLinkType.booking) {
+      // My Bookings is a tab of Home.
+      Get.offAllNamed(AppRoutes.HOME, arguments: {'tabIndex': 3});
       return;
     }
     if (destination.type == DeepLinkType.teamInvite) {

@@ -131,7 +131,7 @@ class _GlobalPassViewState extends State<GlobalPassView> {
       // Store pass info for payment success handling
       _razorpayController.bookingIdList.value = [int.parse(pass.id)];
       // Clear slot IDs for pass purchases since passes don't have slots
-      _razorpayController.slotIdsList.clear();
+      _razorpayController.bookingSlotIds = {};
     } catch (e) {
       _processingPasses[passId] = false;
 

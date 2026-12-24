@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/arena/utils/booking_status.dart';
 import 'package:hash/app/modules/arena/controllers/cafe_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -56,14 +57,13 @@ class ViewDetailScreen extends StatelessWidget {
   }
 
   Color _statusColor(String rawStatus) {
-    final status = rawStatus.toLowerCase();
-    if (status.contains('confirm') || status.contains('success')) {
-      return const Color(0xff00DC00);
-    }
-    if (status.contains('cancel') || status.contains('fail')) {
-      return const Color(0xFFE45858);
-    }
-    return const Color(0xFFF7B731);
+    return switch (bookingState(rawStatus)) {
+      BookingState.confirmed ||
+      BookingState.checkedIn => const Color(0xff00DC00),
+      BookingState.cancelled => const Color(0xFFE45858),
+      BookingState.pending => const Color(0xFFF7B731),
+      _ => const Color(0xFFB9BCC4),
+    };
   }
 
   String _formatDate(dynamic rawDate) {

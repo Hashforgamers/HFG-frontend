@@ -1,4 +1,6 @@
-import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_info_section.dart';
+import 'package:hash/app/modules/arena/utils/arena_games_extractor.dart';
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/app/modules/cafe/widgets/cafe_card.dart';
 import 'package:hash/core/utils/app_snackbar.dart';
 import 'dart:async';
@@ -14,7 +16,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/arena/controllers/cafe_controller.dart';
-import 'package:hash/app/modules/arena/views/arena_view_detailed.dart';
 import 'package:hash/app/modules/hash_coin/cubit/hash_coin_cubit.dart';
 import 'package:hash/config/app_keys.dart';
 import 'package:hash/core/service/external_cafe_likes_service.dart';
@@ -578,88 +579,6 @@ class _CafeSectionState extends State<CafeSection> {
   }
 
   // ── Opening hours / Open-Closed
-  String _formatTimeForDisplay(String timeStr) {
-    try {
-      // handle "09:00:00", "9:00", "9:00 AM"
-      final t = timeStr.trim();
-      if (t.toUpperCase().contains('AM') || t.toUpperCase().contains('PM')) {
-        final parts = t.split(RegExp(r'\s+'));
-        final time = parts.first;
-        final period = parts.last.toUpperCase();
-        final tp = time.split(':');
-        var h = int.parse(tp[0]);
-        final m = tp.length > 1 ? int.parse(tp[1]) : 0;
-        if (period == 'PM' && h != 12) h += 12;
-        if (period == 'AM' && h == 12) h = 0;
-        return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}';
-      }
-      // remove seconds "HH:mm:ss" → "HH:mm"
-      final p = t.split(':');
-      if (p.length >= 2) return '${p[0]}:${p[1]}';
-      return t;
-    } catch (_) {
-      return timeStr;
-    }
-  }
-
-  int? _parseMinutesSinceMidnight(String timeStr) {
-    try {
-      final t = _formatTimeForDisplay(timeStr);
-      final parts = t.split(':');
-      final h = int.parse(parts[0]);
-      final m = int.parse(parts[1]);
-      return h * 60 + m;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  bool _isCurrentlyOpen(Map<String, dynamic> cafe) {
-    final open = cafe['opening_time']?.toString() ?? '';
-    final close = cafe['closing_time']?.toString() ?? '';
-    if (open.isEmpty || close.isEmpty) return false;
-    final o = _parseMinutesSinceMidnight(open);
-    final c = _parseMinutesSinceMidnight(close);
-    if (o == null || c == null) return false;
-
-    final now = DateTime.now();
-    final cur = now.hour * 60 + now.minute;
-
-    if (c < o) {
-      // e.g. 23:00–02:00
-      return cur >= o || cur <= c;
-    }
-    return cur >= o && cur <= c;
-  }
-
-  bool _isShopOpen(Map<String, dynamic> cafe) {
-    final shopOpen = cafe['shop_open'];
-    if (shopOpen != null) {
-      if (shopOpen is bool) return shopOpen;
-      if (shopOpen is String) return shopOpen.toLowerCase() == 'true';
-      if (shopOpen is num) return shopOpen == 1;
-    }
-    final status = cafe['status']?.toString().toLowerCase();
-    if (status != null) {
-      if (status == 'active' ||
-          status == 'verified' ||
-          status == 'open' ||
-          status == 'operational') {
-        return true;
-      }
-      if (status == 'pending_verification') {
-        return _isCurrentlyOpen(cafe);
-      }
-    }
-    final isOpen = cafe['is_open'];
-    if (isOpen != null) {
-      if (isOpen is bool) return isOpen;
-      if (isOpen is String) return isOpen.toLowerCase() == 'true';
-      if (isOpen is num) return isOpen == 1;
-    }
-    return _isCurrentlyOpen(cafe);
-  }
-
   List<Map<String, dynamic>> _sortedCafesByNearest(List<dynamic> raw) {
     final cafes = raw.cast<Map<String, dynamic>>().toList();
     if (_userLat == null || _userLng == null) return cafes;
@@ -1774,7 +1693,6 @@ class _CafeSectionState extends State<CafeSection> {
                           imageUrl =
                               'https://next-level.gg/assets/cafes/11.jpg';
                         }
-                        final isOpen = _isShopOpen(cafe);
 
                         // Distance + ETA
                         double? km;
@@ -1795,22 +1713,12 @@ class _CafeSectionState extends State<CafeSection> {
                           final cafeId = cafe['vendor_id']?.toString() ?? '';
                           final cafeName =
                               cafe['cafe_name']?.toString() ?? 'Unknown Cafe';
-                          final location =
-                              cafe['location']?['address'] ?? 'Unknown';
+                          final location = cafeAddress(cafe);
                           final email = cafe['email'] ?? 'Email not available';
 
-                          // Handle availableGames field safely
-                          List<String> availableGames = ['Unknown'];
-                          final games = cafe['games'];
-                          if (games != null) {
-                            if (games is List) {
-                              availableGames = games
-                                  .map((game) => game.toString())
-                                  .toList();
-                            } else if (games is String) {
-                              availableGames = [games];
-                            }
-                          }
+                          final availableGames = extractArenaAvailableGames(
+                            cafe,
+                          );
 
                           widget.segmentService.onGamingCafeViewed(
                             cafeId: cafeId,
@@ -1848,27 +1756,7 @@ class _CafeSectionState extends State<CafeSection> {
                             ];
                           }
 
-                          Get.to(
-                            () => ArenaDetailView(
-                              images: imagesList,
-                              title: cafe['cafe_name'] ?? 'Unknown Cafe',
-                              address:
-                                  cafe['location']?['address'] ??
-                                  'Address not available',
-                              openingHours: cafeHoursFromApi(cafe),
-                              availableGames: availableGames,
-                              amenities: cafe["amenities"] ?? [''],
-                              phone:
-                                  cafe['phone'] ??
-                                  cafe['contact_number'] ??
-                                  'Phone not available',
-                              email: cafe['email'] ?? 'Email not available',
-                              ownerName:
-                                  cafe['owner_name'] ?? 'Owner not available',
-                              reviews: const ['Great place!', 'Loved it!'],
-                              vendorId: cafe['vendor_id'],
-                            ),
-                          );
+                          openCafe(cafe, images: imagesList);
                         }
 
                         return CafeCard(
@@ -1880,11 +1768,10 @@ class _CafeSectionState extends State<CafeSection> {
                             cafe['cafe_name']?.toString() ?? 'Unknown Cafe',
                           ),
                           imageUrl: imageUrl,
-                          isOpen: isOpen,
+                          openState: cafeOpenState(cafe),
                           distanceLabel: km == null
                               ? '-- km'
                               : _distanceText(km, etaMin),
-                          fillingFast: index == 0,
                           onTap: openCafeDetails,
                         );
                       },

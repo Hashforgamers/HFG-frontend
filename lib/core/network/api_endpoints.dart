@@ -30,6 +30,7 @@ class ApiEndpoints {
   static String get bookingBaseUrl => FlavorConfig.getBaseUrl('booking');
   static String get slotsBaseUrl => '$bookingBaseUrl/api';
   static String get bookingsBaseUrl => '$bookingBaseUrl/api';
+  static String get cancelBookings => '$bookingBaseUrl/api/bookings/cancel/app';
   static String get confirmBooking => '$bookingBaseUrl/api/bookings/confirm';
   static String get bookingPricingEstimate =>
       '$bookingBaseUrl/api/bookings/pricing-estimate';

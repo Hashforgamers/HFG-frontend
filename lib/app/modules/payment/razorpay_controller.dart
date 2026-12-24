@@ -8,6 +8,7 @@ import 'package:hash/app/modules/arena/views/payment_success.dart';
 import 'package:hash/core/repositories/model/capture_payment_model.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:hash/core/network/api_endpoints.dart';
+import 'package:hash/core/network/confirm_with_retry.dart';
 import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
 import 'package:hash/core/service/segment_sdk_service.dart';
 import 'package:hash/core/service/fb_events_service.dart';
@@ -34,7 +35,13 @@ class RazorpayController extends GetxController {
   final userController = Get.find<UserController>();
 
   RxList<int> bookingIdList = <int>[].obs;
-  RxList<int> slotIdsList = <int>[].obs; // Add this line to store slot IDs
+
+  /// The slot each held booking belongs to, from the create reply. A squad
+  /// gets one booking per slot, so the two cannot be paired by position.
+  Map<int, int> bookingSlotIds = {};
+
+  /// Runs once after a gateway booking is confirmed.
+  Future<void> Function(List<int> bookingIds)? onBookingConfirmed;
   RxList<Map<String, dynamic>> cartItemsList =
       <Map<String, dynamic>>[].obs; // Add this line to store cart items
   RxString voucherCode = ''.obs;
@@ -257,7 +264,9 @@ class RazorpayController extends GetxController {
       );
 
       if (bookingIdList.isEmpty) {
+        final paymentType = _currentPaymentType;
         _reset();
+        _showPaidNotConfirmed(r.paymentId, paymentType);
         return;
       }
 
@@ -279,10 +288,18 @@ class RazorpayController extends GetxController {
         razorpayOrderId: r.orderId,
         razorpaySignature: r.signature,
       );
-      await _remoteRepo.capturePayment(
-        capturePaymentModel: capturePaymentModel,
-        bookingId: bookingIdList.isNotEmpty ? bookingIdList.first : null,
-      );
+      try {
+        await _remoteRepo
+            .capturePayment(
+              capturePaymentModel: capturePaymentModel,
+              bookingId: bookingIdList.first,
+            )
+            .timeout(const Duration(seconds: 20));
+      } catch (e) {
+        // Orders capture automatically and the server checks the payment
+        // itself, so confirm must still run.
+        debugPrint('Capture call failed, confirming anyway: $e');
+      }
 
       // Handle different payment types
       if (_currentPaymentType == PaymentType.slotBooking) {
@@ -291,7 +308,6 @@ class RazorpayController extends GetxController {
           bookingIds: bookingIdList.toList(),
           paymentId: r.paymentId!,
           paymentMode: 'gateway',
-          slotIds: slotIdsList.toList(),
           voucherCode: voucherCode.value.trim().isEmpty
               ? null
               : voucherCode.value.trim(),
@@ -340,15 +356,37 @@ class RazorpayController extends GetxController {
       }
     } catch (e) {
       debugPrint('Payment completion failed: $e');
-      await refundPendingWalletContribution();
+      final paymentType = _currentPaymentType;
       _reset();
-      Haptics.error();
-      AppSnackbar.show(
-        'Payment could not be confirmed',
-        'If any amount was deducted it will be refunded automatically. Please try again.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _showPaidNotConfirmed(r.paymentId, paymentType);
     }
+  }
+
+  /// The money is taken and Hash support settles it by hand, so the payment ID
+  /// stays on screen until the gamer closes it.
+  void _showPaidNotConfirmed(String? paymentId, PaymentType? type) {
+    Haptics.error();
+    final what = type == PaymentType.passPurchase
+        ? 'pass is not active'
+        : 'booking is not confirmed';
+    Get.dialog(
+      AlertDialog(
+        backgroundColor: const Color(0xFF1F1F1F),
+        title: const Text(
+          'Payment received',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: SelectableText(
+          'Your payment was received but the $what yet. '
+          'Contact support with payment ID ${paymentId ?? 'from your bank or UPI app'}.',
+          style: const TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(onPressed: () => Get.back(), child: const Text('OK')),
+        ],
+      ),
+      barrierDismissible: false,
+    );
   }
 
   void _handlePaymentError(PaymentFailureResponse r) async {
@@ -387,10 +425,10 @@ class RazorpayController extends GetxController {
     required List<int> bookingIds,
     required String paymentId,
     required String paymentMode,
-    required List<int> slotIds,
     String? voucherCode,
     String? userPassId,
   }) async {
+    var confirmed = false;
     try {
       // Parse cart items to ExtraServiceItem format
       List<ExtraServiceItem> extraServices = [];
@@ -415,6 +453,7 @@ class RazorpayController extends GetxController {
         extraServices: extraServices.isNotEmpty ? extraServices : null,
         userPassId: userPassId,
       );
+      confirmed = true;
       unawaited(
         _analytics.log(
           AnalyticsEvent.bookingConfirmed,
@@ -445,6 +484,12 @@ class RazorpayController extends GetxController {
           deduplicationKey: bookingIds.first.toString(),
         ),
       );
+
+      try {
+        await onBookingConfirmed?.call(bookingIds);
+      } catch (e) {
+        debugPrint('After-confirm step failed: $e');
+      }
 
       // Clear selected slots after successful payment
       final bookingController = Get.find<BookingController>();
@@ -479,39 +524,33 @@ class RazorpayController extends GetxController {
         ),
       );
     } catch (e) {
+      if (confirmed) {
+        // Only the follow-up failed; the booking itself is fine.
+        debugPrint('Post-confirm step failed: $e');
+        _reset();
+        Get.offAllNamed('/home', arguments: {'tabIndex': 3});
+        return;
+      }
       debugPrint('Confirm booking failed: $e');
-      await _releaseBookings(bookingIds: bookingIds, slotIds: slotIds);
-      await refundPendingWalletContribution();
+      // Without a clear refusal the server may still have confirmed it.
+      if (isClearRefusal(e)) {
+        await _releasePendingBookings();
+        await refundPendingWalletContribution();
+      }
       _reset();
-      Haptics.error();
-      AppSnackbar.show(
-        'Booking not confirmed',
-        'Your payment is safe. We could not confirm the booking — please try again or contact support.',
-        snackPosition: SnackPosition.BOTTOM,
-      );
+      _showPaidNotConfirmed(paymentId, PaymentType.slotBooking);
     }
   }
 
   Future<void> _releasePendingBookings() async {
-    await _releaseBookings(
-      bookingIds: bookingIdList.toList(),
-      slotIds: slotIdsList.toList(),
-    );
-  }
-
-  Future<void> _releaseBookings({
-    required List<int> bookingIds,
-    required List<int> slotIds,
-  }) async {
-    for (var index = 0; index < bookingIds.length; index++) {
-      if (slotIds.isEmpty) break;
-      final slotId = index < slotIds.length ? slotIds[index] : slotIds.last;
+    final playDate = bookingDate.value;
+    for (final hold in Map.of(bookingSlotIds).entries) {
       try {
         await _remoteRepo.releaseBooking(
           bookings: BookingModel(
-            slotId: slotId,
-            bookingId: bookingIds[index],
-            bookDate: DateTime.now().toIso8601String(),
+            slotId: hold.value,
+            bookingId: hold.key,
+            bookDate: playDate,
           ),
         );
       } catch (_) {
@@ -527,7 +566,8 @@ class RazorpayController extends GetxController {
     _currentPaymentType = null;
     _passIdForPurchase = null;
     bookingIdList.clear();
-    slotIdsList.clear();
+    bookingSlotIds = {};
+    onBookingConfirmed = null;
     cartItemsList.clear();
     voucherCode.value = '';
     bookingDate.value = '';

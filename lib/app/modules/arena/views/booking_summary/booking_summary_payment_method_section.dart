@@ -2,11 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/arena/views/booking_design.dart';
+import 'package:hash/app/modules/arena/views/booking_summary/booking_bill.dart';
 import 'package:hash/app/modules/arena/views/booking_summary/booking_payment_methods.dart';
 import 'package:hash/app/modules/arena/views/booking_summary/booking_summary_payment_option_chip.dart';
 import 'package:hash/app/modules/cafe_play/models/cafe_play_models.dart';
 import 'package:hash/core/repositories/model/get_pass_model.dart';
 import 'package:hash/core/localization/app_region.dart';
+
+const hashWalletPaiseMessage =
+    'Hash Wallet only pays whole rupee amounts. This total has paise in it, so '
+    'choose another payment method.';
 
 class BookingSummaryPaymentMethodSection extends StatelessWidget {
   final RxString selectedPayment;
@@ -22,6 +27,7 @@ class BookingSummaryPaymentMethodSection extends StatelessWidget {
 
   /// The selected cafe's own wallet; never the global Hash Wallet.
   final Rx<CafeWallet?> cafeWallet;
+  final double totalPrice;
   final double walletBalance;
   final double walletAppliedAmount;
   final double walletTopUpAmount;
@@ -39,6 +45,7 @@ class BookingSummaryPaymentMethodSection extends StatelessWidget {
     required this.onRetryMethods,
     required this.cafeName,
     required this.cafeWallet,
+    required this.totalPrice,
     required this.walletBalance,
     required this.walletAppliedAmount,
     required this.walletTopUpAmount,
@@ -57,7 +64,9 @@ class BookingSummaryPaymentMethodSection extends StatelessWidget {
               : 'Hash Wallet',
           icon: Icons.account_balance_wallet_rounded,
           isSelected: selectedPayment.value == 'wallet',
-          onTap: () => onSelectPayment('wallet'),
+          onTap: isWholeRupees(totalPrice)
+              ? () => onSelectPayment('wallet')
+              : null,
         ),
       if (methods.has(CafePaymentMethods.cafeWallet))
         BookingSummaryPaymentOptionChip(
@@ -158,6 +167,12 @@ class BookingSummaryPaymentMethodSection extends StatelessWidget {
               )
             else
               ...options,
+            if (methods != null &&
+                methods.has(CafePaymentMethods.hashWallet) &&
+                !isWholeRupees(totalPrice)) ...[
+              const SizedBox(height: 10),
+              _notice(context, hashWalletPaiseMessage),
+            ],
             if (selectedPayment.value == 'cafe_wallet') ...[
               const SizedBox(height: 16),
               Container(
@@ -180,7 +195,8 @@ class BookingSummaryPaymentMethodSection extends StatelessWidget {
                 ),
               ),
             ],
-            if (selectedPayment.value == 'wallet') ...[
+            if (selectedPayment.value == 'wallet' &&
+                isWholeRupees(totalPrice)) ...[
               const SizedBox(height: 16),
               Container(
                 width: double.infinity,

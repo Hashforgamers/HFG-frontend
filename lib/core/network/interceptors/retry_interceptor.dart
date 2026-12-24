@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 
-class RetryInterceptor extends QueuedInterceptorsWrapper {
+// Not queued: a retry that fails would wait for the very handler that started
+// it, hanging this and every later error.
+class RetryInterceptor extends InterceptorsWrapper {
   final Dio dio;
   final int maxRetries;
   final Duration retryDelay;
@@ -58,7 +60,20 @@ class RetryInterceptor extends QueuedInterceptorsWrapper {
     return handler.next(err);
   }
 
+  /// Repeating these can create a second order, top-up or plate of food.
+  /// Confirm runs its own retry (see confirmWithRetry).
+  static bool _isPaymentPost(RequestOptions options) {
+    if (options.method.toUpperCase() != 'POST') return false;
+    final path = options.uri.path;
+    return path.endsWith('/create_order') ||
+        path.endsWith('/bookings/confirm') ||
+        path.endsWith('/add-meals') ||
+        path.contains('/wallet');
+  }
+
   bool _shouldRetry(DioException err) {
+    if (_isPaymentPost(err.requestOptions)) return false;
+
     if (_isDecimalBackendError(err)) {
       return false;
     }

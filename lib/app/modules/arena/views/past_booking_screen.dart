@@ -1,3 +1,6 @@
+import 'package:dio/dio.dart';
+import 'package:hash/app/modules/arena/utils/booking_status.dart';
+import 'package:hash/core/network/api_error_handler.dart';
 import 'package:hash/app/modules/arena/controllers/cafe_controller.dart';
 import 'package:hash/app/modules/home/widgets/home_design.dart';
 import 'dart:ui' show FontFeature;
@@ -46,7 +49,7 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
   void initState() {
     super.initState();
     getRatingBool();
-    _tabController = TabController(length: 3, vsync: this);
+    _tabController = TabController(length: 4, vsync: this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ctr.fetchUserBookings(forceRefresh: false).then((_) {
         if (!mounted) return;
@@ -74,23 +77,9 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
 
   // Colors
   static const _green = Color(0xff00DC00);
-  static const _yellow = Color(0xFFF5C042);
-  static const _red = Color(0xFFE2584E);
-
-  // Bucketing stays as you wrote (with pending_verified excluded)
-  String _statusBucket(dynamic rawStatus) {
-    final s = (rawStatus ?? '').toString().toLowerCase().trim();
-    if (s.isEmpty) return 'pending';
-    if (s.contains('pending_verified')) return 'exclude';
-    if (s.contains('confirm') || s.contains('success')) return 'confirmed';
-    if (s.contains('pend') || s.contains('await') || s.contains('unpaid'))
-      return 'pending';
-    return 'pending';
-  }
-
   String _subtitle() {
-    final upcoming = _countFor('confirmed');
-    final total = _countFor('all');
+    final upcoming = _countFor(BookingState.confirmed);
+    final total = _countFor(null);
     if (total == 0) return 'Your bookings show up here';
     return upcoming > 0
         ? '$upcoming locked in · $total total'
@@ -98,24 +87,17 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
   }
 
   // Count per bucket for tab badges
-  int _countFor(String filter) {
-    return ctr.userBookings.where((b) {
-      final bucket = _statusBucket(b['status']);
-      if (bucket == 'exclude') return false;
-      if (filter == 'all') return true;
-      return bucket == filter;
-    }).length;
-  }
+  int _countFor(BookingState? filter) => _bookingsIn(filter).length;
 
-  List<Map<String, dynamic>> _getFilteredAndSorted(String filter) {
-    final bookings = List<Map<String, dynamic>>.from(ctr.userBookings);
+  /// Bookings in one state; every visible booking when [filter] is null.
+  List<Map<String, dynamic>> _bookingsIn(BookingState? filter) =>
+      ctr.userBookings.where((booking) {
+        final state = bookingState(booking['status']);
+        return filter == null ? state != BookingState.hidden : state == filter;
+      }).toList();
 
-    final filtered = bookings.where((b) {
-      final bucket = _statusBucket(b['status']);
-      if (bucket == 'exclude') return false; // 🚫 skip
-      if (filter == 'all') return true;
-      return bucket == filter;
-    }).toList();
+  List<Map<String, dynamic>> _getFilteredAndSorted(BookingState? filter) {
+    final filtered = _bookingsIn(filter);
 
     // Sort
     filtered.sort((a, b) {
@@ -170,56 +152,6 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
               onPressed: () async {
                 Navigator.of(context).pop();
                 await prefs.setBool('hasRatedApp', true); // never show again
-                final InAppReview inAppReview = InAppReview.instance;
-                await inAppReview.openStoreListing();
-              },
-              child: const Text(
-                "Rate Us",
-                style: TextStyle(color: const Color(0xff00DC00)),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  void _showRatingDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          backgroundColor: const Color(0xff404040),
-          title: const Text(
-            "Enjoying our app?",
-            style: TextStyle(color: Colors.white),
-          ),
-          content: const Text(
-            "We’d love your feedback! Please rate us on the Play Store.",
-            style: TextStyle(color: Colors.white),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.of(
-                  context,
-                ).pop(); // "Maybe later": asked again after 30 days
-              },
-              child: const Text(
-                "Maybe Later",
-                style: TextStyle(color: Colors.white),
-              ),
-            ),
-            TextButton(
-              onPressed: () async {
-                Navigator.of(context).pop();
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setBool('hasRatedApp', true); // never show again
-                await prefs.setBool('ratePromptPending', false); // extra safety
                 final InAppReview inAppReview = InAppReview.instance;
                 await inAppReview.openStoreListing();
               },
@@ -357,9 +289,19 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
                   overlayColor: WidgetStateProperty.all(Colors.transparent),
                   splashFactory: NoSplash.splashFactory,
                   tabs: neonTabs([
-                    _TabChip(text: 'All', count: _countFor('all')),
-                    _TabChip(text: 'Locked', count: _countFor('confirmed')),
-                    _TabChip(text: 'Pending', count: _countFor('pending')),
+                    _TabChip(text: 'All', count: _countFor(null)),
+                    _TabChip(
+                      text: 'Locked',
+                      count: _countFor(BookingState.confirmed),
+                    ),
+                    _TabChip(
+                      text: 'Pending',
+                      count: _countFor(BookingState.pending),
+                    ),
+                    _TabChip(
+                      text: 'Cancelled',
+                      count: _countFor(BookingState.cancelled),
+                    ),
                   ]),
                 ),
               ),
@@ -378,18 +320,23 @@ class _PastBookingsScreenState extends State<PastBookingsScreen>
                 controller: _tabController,
                 children: [
                   _BookingsList(
-                    bookings: _getFilteredAndSorted('all'),
+                    bookings: _getFilteredAndSorted(null),
                     emptyHint: 'No bookings found.',
                     fmt: _fmt,
                   ),
                   _BookingsList(
-                    bookings: _getFilteredAndSorted('confirmed'),
+                    bookings: _getFilteredAndSorted(BookingState.confirmed),
                     emptyHint: 'No confirmed bookings yet.',
                     fmt: _fmt,
                   ),
                   _BookingsList(
-                    bookings: _getFilteredAndSorted('pending'),
+                    bookings: _getFilteredAndSorted(BookingState.pending),
                     emptyHint: 'No pending bookings.',
+                    fmt: _fmt,
+                  ),
+                  _BookingsList(
+                    bookings: _getFilteredAndSorted(BookingState.cancelled),
+                    emptyHint: 'No cancelled bookings.',
                     fmt: _fmt,
                   ),
                 ],
@@ -411,32 +358,36 @@ class _TabChip extends StatelessWidget {
   Widget build(BuildContext context) {
     // Follows the TabBar's label colour, so it reads on the green pill too.
     final color = DefaultTextStyle.of(context).style.color ?? Colors.white;
+    // Four tabs share the width of a small phone.
     return Tab(
       height: 40,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(text),
-          const SizedBox(width: 6),
-          Container(
-            constraints: const BoxConstraints(minWidth: 20),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              '$count',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.inter(
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                color: color,
-                fontFeatures: const [FontFeature.tabularFigures()],
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(text),
+            const SizedBox(width: 6),
+            Container(
+              constraints: const BoxConstraints(minWidth: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '$count',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -574,7 +525,7 @@ class _BookingsList extends StatelessWidget {
                   '${d['slot']?['gaming_type_id']?['single_slot_price'] ?? 0}',
                 ) ??
                 0,
-            loc: d['slot']?['location'] ?? 'Mumbai',
+            loc: (d['slot']?['location'] ?? '').toString(),
             id: d['booking_id'] ?? 0,
             raw: d,
             accessCode: d['access_code'],
@@ -795,6 +746,127 @@ class BookingTicketCard extends StatelessWidget {
       ),
     );
   }
+
+  /// Confirmed and not started yet.
+  static bool _canCancel(Map<String, dynamic> booking) {
+    if (bookingState(booking['status']) != BookingState.confirmed) return false;
+    final session = LiveSessionBooking.fromPastBooking(booking);
+    return session != null && DateTime.now().isBefore(session.startAt);
+  }
+
+  Future<void> _cancel(BuildContext context) async {
+    final controller = Get.find<BookingController>();
+    final messenger = ScaffoldMessenger.of(context);
+    final group = bookingsOfSameCheckout(
+      raw,
+      controller.userBookings,
+      canCancel: _canCancel,
+    );
+    final ids = [
+      for (final booking in group)
+        if (int.tryParse('${booking['booking_id']}') case final id?) id,
+    ];
+    String time(dynamic value) {
+      final parsed = DateFormat.Hms().tryParse('${value ?? ''}');
+      return parsed == null ? '' : DateFormat.jm().format(parsed);
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF18191C),
+        title: Text(
+          ids.length == 1
+              ? 'Cancel this booking?'
+              : 'Cancel these ${ids.length} bookings?',
+          style: GoogleFonts.inter(color: Colors.white, fontSize: 18),
+        ),
+        content: SingleChildScrollView(
+          child: Text(
+            [
+              if (ids.length > 1) 'They were booked together at $cafe.',
+              for (final booking in group)
+                '#${booking['booking_id']}  '
+                    '${time(booking['slot']?['time']?['start_time'])} – '
+                    '${time(booking['slot']?['time']?['end_time'])}',
+              '',
+              'A cancellation fee may apply. '
+                  'You will see the refund as soon as it is cancelled.',
+            ].join('\n'),
+            style: GoogleFonts.inter(
+              color: Colors.white70,
+              fontSize: 13,
+              height: 1.5,
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep it'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFE2584E),
+            ),
+            child: const Text('Cancel booking'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    // One request per booking at a time, however often the button is tapped.
+    if (_cancelling.any(ids.contains)) return;
+    _cancelling.addAll(ids);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Cancelling...')));
+    var message = '';
+    var failed = false;
+    try {
+      message = cancellationMessage(
+        await locator<RemoteRepoInterface>().cancelBookings(
+          bookingIds: ids,
+          reason: 'Cancelled by the gamer in the app',
+        ),
+      );
+    } catch (error) {
+      failed = true;
+      message = error is DioException && error.response != null
+          ? ApiErrorHandler.refusalMessage(error)
+          : 'We could not reach the server. Check your bookings before you '
+                'try again.';
+    } finally {
+      _cancelling.removeAll(ids);
+    }
+    await controller.fetchUserBookings(forceRefresh: true);
+    // A repeated request finds nothing left to cancel: go by the list.
+    if (failed &&
+        ids.every(
+          (id) => controller.userBookings.any(
+            (booking) =>
+                '${booking['booking_id']}' == '$id' &&
+                bookingState(booking['status']) == BookingState.cancelled,
+          ),
+        )) {
+      failed = false;
+      message = 'Booking cancelled.';
+    }
+    if (!messenger.mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          backgroundColor: failed ? Colors.red : null,
+          duration: const Duration(seconds: 8),
+          content: Text(message),
+        ),
+      );
+  }
+
+  static final Set<int> _cancelling = {};
 
   void _showScanMessage(
     ScaffoldMessengerState messenger, {
@@ -1022,19 +1094,14 @@ class BookingTicketCard extends StatelessWidget {
         formattedDate = 'N/A';
       }
     }
-    Color _accentForStatus(String s) {
-      final v = s.toLowerCase();
-      if (v.contains('confirm') || v.contains('success'))
-        return const Color(0xff00DC00); // green
-      if (v.contains('pend') || v.contains('await') || v.contains('unpaid'))
-        return const Color(0xFFF5C042); // yellow
-      if (v.contains('cancel') || v.contains('fail')) {
-        return const Color(0xFFE2584E); // red
-      }
-      return const Color(0xFFB9BCC4); // completed and anything else
-    }
-
-    final accent = _accentForStatus(status);
+    final accent = switch (bookingState(status)) {
+      BookingState.confirmed ||
+      BookingState.checkedIn => const Color(0xff00DC00), // green
+      BookingState.pending => const Color(0xFFF5C042), // yellow
+      BookingState.cancelled => const Color(0xFFE2584E), // red
+      _ => const Color(0xFFB9BCC4), // completed and anything else
+    };
+    final canCancel = _canCancel(raw);
     const tabular = [FontFeature.tabularFigures()];
     const pink = HomeTokens.pink;
     const coral = HomeTokens.coral;
@@ -1263,7 +1330,7 @@ class BookingTicketCard extends StatelessWidget {
                           ),
                         ],
                       ),
-                      if (canOrderFood || canWriteReview) ...[
+                      if (canOrderFood || canWriteReview || canCancel) ...[
                         const SizedBox(height: 10),
                         Wrap(
                           spacing: 8,
@@ -1300,6 +1367,38 @@ class BookingTicketCard extends StatelessWidget {
                                   ),
                                   label: Text(
                                     'Order Food',
+                                    style: GoogleFonts.inter(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (canCancel)
+                              SizedBox(
+                                height: 30,
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _cancel(context),
+                                  style: OutlinedButton.styleFrom(
+                                    side: const BorderSide(
+                                      color: Color(0xFFE2584E),
+                                    ),
+                                    foregroundColor: const Color(0xFFE2584E),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.event_busy_rounded,
+                                    size: 13,
+                                  ),
+                                  label: Text(
+                                    'Cancel booking',
                                     style: GoogleFonts.inter(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w600,
@@ -1850,10 +1949,10 @@ class ExtraService {
 
   factory ExtraService.fromJson(Map<String, dynamic> json) {
     return ExtraService(
-      name: json['name'],
-      price: json['price'],
-      quantity: json['quantity'],
-      totalPrice: json['total_price'],
+      name: '${json['name'] ?? ''}',
+      price: (json['price'] as num? ?? 0).toDouble(),
+      quantity: (json['quantity'] as num? ?? 0).toInt(),
+      totalPrice: (json['total_price'] as num? ?? 0).toDouble(),
     );
   }
 }

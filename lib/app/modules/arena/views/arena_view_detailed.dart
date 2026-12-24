@@ -1,7 +1,7 @@
 import 'package:hash/app/modules/arena/views/booking_pricing_sheet.dart';
+import 'package:hash/core/utils/console_type.dart';
 import 'package:hash/core/utils/share_origin.dart';
 import 'dart:async';
-import 'package:hash/core/utils/app_snackbar.dart';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -12,6 +12,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/arena/utils/arena_games_extractor.dart';
+import 'package:hash/app/modules/arena/utils/cafe_share_link.dart';
 import 'package:hash/app/modules/chat/models/chat_user_model.dart';
 import 'package:hash/app/modules/chat/services/chat_service.dart';
 import 'package:hash/app/modules/game_pass/model/get_vendor_passes_model.dart';
@@ -24,6 +25,7 @@ import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_reviews_s
 import 'package:hash/app/modules/arena/views/booking_design.dart';
 import 'package:hash/app/modules/arena/views/booking_screen.dart';
 import 'package:hash/app/modules/cafe_play/views/cafe_wallet_balance_banner.dart';
+import 'package:hash/core/repositories/remote/vendor_games_merger.dart';
 import 'package:hash/core/service/segment_sdk_service.dart';
 import 'package:hash/core/service/fb_events_service.dart';
 import 'package:hash/core/service/funnel_notification_service.dart';
@@ -52,6 +54,9 @@ class ArenaDetailView extends StatefulWidget {
   final int vendorId;
   final List<dynamic> reviews;
 
+  /// Goes straight on to picking a console once the page is up.
+  final bool startBooking;
+
   const ArenaDetailView({
     super.key,
     required this.title,
@@ -65,6 +70,7 @@ class ArenaDetailView extends StatefulWidget {
     required this.reviews,
     required this.vendorId,
     required this.images,
+    this.startBooking = false,
   });
 
   @override
@@ -97,6 +103,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
 
     // Track cafe images viewed event
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.startBooking && mounted) _startBookingFlow(context);
       unawaited(
         _analytics.log(
           AnalyticsEvent.venueViewed,
@@ -209,7 +216,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
 
   Future<void> _startBookingFlow(
     BuildContext context, {
-    String? preferredConsoleType,
+    int? preferredBookingId,
   }) async {
     if (_isBookingFlowLaunching) {
       debugPrint('Skipping duplicate booking flow launch');
@@ -218,32 +225,13 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
 
     _isBookingFlowLaunching = true;
     try {
-      if (!_gamesController.shopOpen.value) {
-        segmentService.onCustomEvent('Slot Unavailable', {
-          'cafe_id': widget.vendorId.toString(),
-          'slot_time': 'shop_closed',
-        });
-        fbEventsService.onSlotUnavailable(
-          cafeId: widget.vendorId.toString(),
-          slotTime: 'shop_closed',
-        );
-        AppSnackbar.show(
-          'Shop Closed',
-          'Shop is closed today, no games available.',
-          snackPosition: SnackPosition.BOTTOM,
-          backgroundColor: Colors.red,
-          colorText: Colors.white,
-        );
-        return;
-      }
-
       // Food used to be asked here in a pop-up before any slot was shown;
       // it is now offered on the booking summary instead.
       await showBookSlotBottomSheet(
         context: context,
         email: widget.email,
         cartItems: null,
-        initialConsoleType: preferredConsoleType,
+        initialBookingId: preferredBookingId,
       );
     } finally {
       _isBookingFlowLaunching = false;
@@ -252,10 +240,10 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
 
   Future<BookingPartySelection?> _showBookingPartyBottomSheet(
     BuildContext context,
-    String consoleType,
+    int bookingId,
   ) {
     final chatService = Get.find<ChatService>();
-    final maxSquadSize = _estimateMaxSquadSize(consoleType);
+    final maxSquadSize = _maxSquadSize(bookingId);
     bool isSquad = false;
     final int minSquadSize = maxSquadSize >= 2 ? 2 : 1;
     int squadCount = minSquadSize;
@@ -1411,96 +1399,12 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
     );
   }
 
-  int _estimateMaxSquadSize([String? forConsoleType]) {
-    int maxAvailable = 1;
-    final normalizedTargetConsole = forConsoleType == null
-        ? ''
-        : _normalizeConsoleType(forConsoleType);
-
-    int? asInt(dynamic value) {
-      if (value is int) return value;
-      if (value is num) return value.toInt();
-      if (value == null) return null;
-      return int.tryParse(value.toString());
+  /// Limited by how many of this console the cafe has.
+  int _maxSquadSize(int bookingId) {
+    for (final console in bookableConsoles(_gamesController.games)) {
+      if (console.bookingId == bookingId) return console.count.clamp(1, 99);
     }
-
-    int availabilityCount(dynamic value, {int fallback = 1}) {
-      if (value is bool) return value ? 1 : 0;
-      if (value is num) return value.toInt();
-      if (value is String) {
-        final raw = value.trim().toLowerCase();
-        if (raw == 'true' || raw == 'yes') return 1;
-        if (raw == 'false' || raw == 'no') return 0;
-        return int.tryParse(raw) ?? fallback;
-      }
-      return fallback;
-    }
-
-    dynamic readAny(Map<String, dynamic> map, List<String> keys) {
-      for (final key in keys) {
-        if (map.containsKey(key) && map[key] != null) {
-          return map[key];
-        }
-      }
-      return null;
-    }
-
-    for (final rawGame in _gamesController.games) {
-      if (rawGame is! Map) continue;
-      final game = Map<String, dynamic>.from(rawGame);
-      final normalizedConsoleType = _normalizeConsoleType(
-        (readAny(game, [
-                  'console_type',
-                  'consoleType',
-                  'type',
-                  'game_name',
-                  'name',
-                  'title',
-                ]) ??
-                '')
-            .toString(),
-      );
-      if (normalizedTargetConsole.isNotEmpty &&
-          normalizedConsoleType != normalizedTargetConsole) {
-        continue;
-      }
-      final fallbackCount =
-          asInt(
-            readAny(game, ['available_slot', 'available_slots', 'count']),
-          ) ??
-          asInt(game['total_slots']) ??
-          1;
-      final consoles = game['consoles'];
-
-      if (consoles is List && consoles.isNotEmpty) {
-        for (final rawConsole in consoles) {
-          if (rawConsole is! Map) continue;
-          final console = Map<String, dynamic>.from(rawConsole);
-          final count = availabilityCount(
-            readAny(console, [
-                  'available_slot',
-                  'available_slots',
-                  'available_count',
-                  'available',
-                  'count',
-                  'quantity',
-                ]) ??
-                fallbackCount,
-            fallback: fallbackCount,
-          );
-          if (count > maxAvailable) {
-            maxAvailable = count;
-          }
-        }
-        continue;
-      }
-
-      if (fallbackCount > maxAvailable) {
-        maxAvailable = fallbackCount;
-      }
-    }
-
-    return maxAvailable.clamp(1, 99);
+    return 1;
   }
 
   Widget _buildPassesSection() {
@@ -1720,7 +1624,8 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
 
     void share() {
       Share.share(
-        '${widget.title}\n${widget.address}\nCheck it out on Hash Hub.',
+        '${widget.title}\n${widget.address}\n'
+        'Book it on Hash: ${cafeShareLink(widget.vendorId)}',
         sharePositionOrigin: shareOriginRect(),
       );
       segmentService.onCustomEvent('Cafe Shared', {
@@ -1782,9 +1687,9 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                     ArenaDetailConsolesSection(
                       isLoading: _gamesController.isLoading,
                       games: _gamesController.games,
-                      onConsoleTap: (consoleType) => _startBookingFlow(
+                      onConsoleTap: (bookingId) => _startBookingFlow(
                         context,
-                        preferredConsoleType: consoleType,
+                        preferredBookingId: bookingId,
                       ),
                     ),
                     _buildPassesSection(),
@@ -1822,16 +1727,20 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
             child: GetX<CafeGamesController>(
               init: _gamesController,
               builder: (controller) {
-                final open = controller.shopOpen.value;
+                final closedToday =
+                    !controller.isLoading.value &&
+                    // Empty when loading failed, which says nothing about today.
+                    controller.games.isNotEmpty &&
+                    !controller.shopOpen.value;
                 return BookingBottomBar(
-                  child: open
-                      ? HomeCta(
-                          label: 'Continue Booking',
-                          icon: Icons.sports_esports_rounded,
-                          height: 54,
-                          onTap: () => _startBookingFlow(context),
-                        )
-                      : const _ClosedCta(),
+                  child: HomeCta(
+                    label: closedToday
+                        ? 'Closed today · Book another day'
+                        : 'Continue Booking',
+                    icon: Icons.sports_esports_rounded,
+                    height: 54,
+                    onTap: () => _startBookingFlow(context),
+                  ),
                 );
               },
             ),
@@ -1845,7 +1754,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
     required BuildContext context,
     required email,
     List<Map<String, dynamic>>? cartItems,
-    String? initialConsoleType,
+    int? initialBookingId,
   }) async {
     return _openModalOnce<dynamic>('book_slot_sheet', () async {
       final safeEmail = (email ?? widget.email).toString();
@@ -1857,21 +1766,6 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
         cafeId: widget.vendorId.toString(),
         slotTime: 'all',
       );
-      // Check if shop is open before showing booking options.
-      if (!_gamesController.shopOpen.value) {
-        AppSnackbar.show(
-          'Shop Closed',
-          'Shop is closed today, no games available.',
-          snackPosition: SnackPosition.BOTTOM,
-          backgroundColor: Colors.red,
-          colorText: Colors.white,
-          duration: const Duration(seconds: 3),
-          margin: const EdgeInsets.all(16),
-          borderRadius: 8,
-        );
-        return Future.value(null);
-      }
-
       // If user taps quickly before initial fetch completes, refresh once.
       if (_gamesController.games.isEmpty || _gamesController.isLoading.value) {
         await _gamesController.fetchGames(widget.vendorId, forceRefresh: false);
@@ -1880,352 +1774,43 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
         }
       }
 
-      int? asInt(dynamic v) {
-        if (v is int) return v;
-        if (v is num) return v.toInt();
-        if (v == null) return null;
-        return int.tryParse(v.toString());
-      }
-
-      double asDouble(dynamic v) {
-        if (v is double) return v;
-        if (v is int) return v.toDouble();
-        return double.tryParse(v?.toString() ?? '') ?? 0;
-      }
-
-      dynamic readAny(Map<String, dynamic> map, List<String> keys) {
-        for (final key in keys) {
-          if (map.containsKey(key) && map[key] != null) {
-            return map[key];
-          }
-        }
-        return null;
-      }
-
-      int availabilityCount(dynamic v, {int fallback = 1}) {
-        if (v is bool) return v ? 1 : 0;
-        if (v is num) return v.toInt();
-        if (v is String) {
-          final raw = v.trim().toLowerCase();
-          if (raw == 'true' || raw == 'yes') return 1;
-          if (raw == 'false' || raw == 'no') return 0;
-          return int.tryParse(raw) ?? fallback;
-        }
-        return fallback;
-      }
-
-      final Map<String, List<Map<String, dynamic>>> gamesByConsole = {};
-
-      void upsertGame({
-        required String gameName,
-        required String genre,
-        required String imageUrl,
-        required String rawConsoleType,
-        required int bookingId,
-        required double price,
-        required int availableCount,
-        required String inventoryKey,
-      }) {
-        final consoleType = _normalizeConsoleType(rawConsoleType);
-        if (consoleType.isEmpty) return;
-        final list = gamesByConsole.putIfAbsent(consoleType, () => []);
-        final existingIndex = list.indexWhere(
-          (item) => inventoryKey.isNotEmpty
-              ? item['inventory_key'] == inventoryKey
-              : (item['inventory_key'] ?? '').toString().isEmpty &&
-                    item['game_id'] == bookingId &&
-                    item['title'] == gameName,
+      final consoleOptions = bookableConsoles(_gamesController.games)
+        ..sort(
+          (a, b) => a.count != b.count
+              ? b.count.compareTo(a.count)
+              : a.label.compareTo(b.label),
         );
-        if (existingIndex >= 0) {
-          // The API can repeat the same setup for a game's metadata.  Its
-          // availability is a snapshot, not an additional physical setup.
-          list[existingIndex]['available'] = math.max(
-            list[existingIndex]['available'] as int? ?? 0,
-            availableCount,
-          );
-          if ((list[existingIndex]['price'] as double? ?? 0) <= 0 &&
-              price > 0) {
-            list[existingIndex]['price'] = price;
-          }
-          return;
-        }
-
-        list.add({
-          'title': gameName.isEmpty
-              ? _consoleDisplayLabel(consoleType)
-              : gameName,
-          'genre': genre,
-          'image_url': imageUrl,
-          'console_type': consoleType,
-          'game_id': bookingId,
-          'price': price,
-          'available': availableCount,
-          'inventory_key': inventoryKey,
-        });
-      }
-
-      for (final g in _gamesController.games) {
-        if (g is! Map) continue;
-        final gameMap = Map<String, dynamic>.from(g);
-        final gameName =
-            (readAny(gameMap, ['game_name', 'name', 'title']) ?? '')
-                .toString()
-                .trim();
-        final genre = (gameMap['genre'] ?? '').toString().trim();
-        final imageUrl =
-            (readAny(gameMap, [
-                      'image_url',
-                      'game_image',
-                      'game_image_url',
-                      'image',
-                    ]) ??
-                    '')
-                .toString()
-                .trim();
-        final fallbackPrice = asDouble(
-          readAny(gameMap, [
-            'single_slot_price',
-            'avg_price',
-            'price_per_hour',
-          ]),
-        );
-        final fallbackBookingId = asInt(
-          readAny(gameMap, [
-            'booking_game_id',
-            'bookingGameId',
-            'vendor_game_id',
-            'vendorGameId',
-            'game_id',
-            'id',
-          ]),
-        );
-
-        final gameConsoles = gameMap['consoles'];
-        if (gameConsoles is List && gameConsoles.isNotEmpty) {
-          for (final c in gameConsoles) {
-            if (c is! Map) continue;
-            final consoleMap = Map<String, dynamic>.from(c);
-            final rawConsoleType =
-                (readAny(consoleMap, [
-                          'console_display_name',
-                          'console_slug',
-                          'console_type',
-                          'consoleType',
-                          'type',
-                        ]) ??
-                        readAny(gameMap, [
-                          'console_display_name',
-                          'console_slug',
-                          'console_type',
-                          'consoleType',
-                          'type',
-                          'game_platform',
-                          'platform',
-                          'platform_type',
-                        ]) ??
-                        '')
-                    .toString();
-            // Do not invent a PC option when the API omitted the platform.
-            // A known console label is required before rendering a card.
-            if (rawConsoleType.trim().isEmpty) continue;
-            final bookingId =
-                asInt(
-                  readAny(consoleMap, [
-                    'booking_game_id',
-                    'bookingGameId',
-                    'vendor_game_id',
-                    'vendorGameId',
-                    'game_id',
-                    'id',
-                  ]),
-                ) ??
-                fallbackBookingId;
-            if (bookingId == null) continue;
-            final price = asDouble(
-              readAny(consoleMap, ['price_per_hour']) ?? fallbackPrice,
-            );
-            final available = availabilityCount(
-              readAny(consoleMap, [
-                    'inventory_count',
-                    'available_slot',
-                    'available_slots',
-                    'available_count',
-                    'count',
-                    'quantity',
-                  ]) ??
-                  readAny(consoleMap, [
-                    'is_available',
-                    'isAvailable',
-                    'available',
-                    'bookable',
-                  ]) ??
-                  true,
-            );
-            // Non-bookable placeholder inventory (for example, a PC row with
-            // zero slots) must never be offered as a console option.
-            if (available <= 0) continue;
-            final inventoryKey =
-                (readAny(consoleMap, [
-                          'console_id',
-                          'consoleId',
-                          'setup_id',
-                          'setupId',
-                          'station_id',
-                          'stationId',
-                          'id',
-                          'console_number',
-                        ]) ??
-                        '')
-                    .toString()
-                    .trim();
-            upsertGame(
-              gameName: gameName,
-              genre: genre,
-              imageUrl: imageUrl,
-              rawConsoleType: rawConsoleType,
-              bookingId: bookingId,
-              price: price,
-              availableCount: available,
-              inventoryKey: inventoryKey,
-            );
-          }
-          continue;
-        }
-
-        final fallbackConsoleType =
-            (readAny(gameMap, [
-                      'console_type',
-                      'consoleType',
-                      'type',
-                      'game_platform',
-                      'platform',
-                    ]) ??
-                    '')
-                .toString();
-        if (fallbackConsoleType.isEmpty || fallbackBookingId == null) {
-          continue;
-        }
-        final fallbackAvailable = availabilityCount(
-          readAny(gameMap, ['is_available', 'available']) ??
-              gameMap['total_slots'],
-          fallback: asInt(gameMap['total_slots']) ?? 1,
-        );
-        upsertGame(
-          gameName: gameName,
-          genre: genre,
-          imageUrl: imageUrl,
-          rawConsoleType: fallbackConsoleType,
-          bookingId: fallbackBookingId,
-          price: fallbackPrice,
-          availableCount: fallbackAvailable,
-          inventoryKey: '',
-        );
-      }
-
-      final List<Map<String, dynamic>> consoleOptions = [];
-      for (final entry in gamesByConsole.entries) {
-        final games = entry.value;
-        if (games.isEmpty) continue;
-        // Each game can reference the same physical console type.  Sum only
-        // uniquely identified physical setups; metadata-only rows are used as
-        // a single availability snapshot and cannot inflate that count.
-        var totalAvailable = 0;
-        var unkeyedAvailable = 0;
-        final seenInventoryKeys = <String>{};
-        double minPrice = 0;
-        for (final game in games) {
-          final available = game['available'] as int? ?? 0;
-          final price = game['price'] as double? ?? 0;
-          final inventoryKey = (game['inventory_key'] ?? '').toString();
-          if (inventoryKey.isEmpty) {
-            unkeyedAvailable = math.max(unkeyedAvailable, available);
-          } else if (seenInventoryKeys.add(inventoryKey)) {
-            totalAvailable += available;
-          }
-          if (price > 0 && (minPrice == 0 || price < minPrice)) {
-            minPrice = price;
-          }
-        }
-        if (totalAvailable == 0) {
-          totalAvailable = unkeyedAvailable;
-        }
-
-        final primaryBookingGame = games
-            .cast<Map<String, dynamic>?>()
-            .firstWhere(
-              (game) => (game?['available'] as int? ?? 0) > 0,
-              orElse: () => games.first,
-            );
-
-        consoleOptions.add({
-          'type': entry.key,
-          'label': _consoleDisplayLabel(entry.key),
-          'icon': _getConsoleIcon(entry.key),
-          'total_available': totalAvailable,
-          'starting_price': minPrice,
-          'booking_game_id': primaryBookingGame?['game_id'],
-        });
-      }
-
-      consoleOptions.sort((a, b) {
-        final aAvailable = a['total_available'] as int? ?? 0;
-        final bAvailable = b['total_available'] as int? ?? 0;
-        if (aAvailable != bAvailable) return bAvailable.compareTo(aAvailable);
-        return (a['label'] as String).compareTo(b['label'] as String);
-      });
-
       int selectedIndex = 0;
-      final preferredType = _normalizeConsoleType(initialConsoleType ?? '');
       final preferredIndex = consoleOptions.indexWhere(
-        (option) =>
-            _normalizeConsoleType((option['type'] ?? '').toString()) ==
-                preferredType &&
-            (option['total_available'] as int? ?? 0) > 0,
+        (option) => option.bookingId == initialBookingId,
       );
-      if (preferredIndex >= 0) {
-        selectedIndex = preferredIndex;
-      }
-      for (int i = 0; preferredIndex < 0 && i < consoleOptions.length; i++) {
-        if ((consoleOptions[i]['total_available'] as int? ?? 0) > 0) {
-          selectedIndex = i;
-          break;
-        }
-      }
 
       // Opens the slot screen for [selectedConsole]. Solo by default; the slot
       // screen offers a switch to squad instead of asking up front.
       Future<void> launch(
-        Map<String, dynamic> selectedConsole, {
+        BookableConsole selectedConsole, {
         BookingPartySelection? party,
         Map<String, dynamic>? pricingCard,
       }) async {
-        final selectedType = (selectedConsole['type'] ?? '').toString();
-        final selectedGameId = asInt(selectedConsole['booking_game_id']);
-        if (selectedGameId == null) {
-          _showSafeErrorSnackBar(
-            this.context,
-            'No booking option found for this console.',
-          );
-          return;
-        }
         // Ask which game (e.g. GTA 6) when the platform has game-specific rates.
         pricingCard ??= await pickPricingGame(
           this.context,
           vendorId: widget.vendorId,
-          gameId: selectedGameId,
+          gameId: selectedConsole.bookingId,
         );
         if (pricingCard == null || !mounted) return; // dismissed
         final isSquad = party?.isSquad ?? false;
         final canSquad =
-            _normalizeConsoleType(selectedType) == 'pc' &&
-            _estimateMaxSquadSize(selectedType) >= 2;
+            selectedConsole.type == 'pc' &&
+            _maxSquadSize(selectedConsole.bookingId) >= 2;
         Navigator.of(this.context).push(
           MaterialPageRoute(
             builder: (slotContext) => BookingScreen(
               email: safeEmail,
-              consoleType: _getConsoleType(selectedType),
+              consoleType: _getConsoleType(selectedConsole.type),
               title: widget.title,
-              gameId: selectedGameId,
+              gameId: selectedConsole.bookingId,
+              closedToday: !_gamesController.shopOpen.value,
               vendorId: widget.vendorId,
               cartItems: cartItems ?? [],
               pricingCard: pricingCard!.isEmpty ? null : pricingCard,
@@ -2238,7 +1823,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                   : () async {
                       final selection = await _showBookingPartyBottomSheet(
                         slotContext,
-                        selectedType,
+                        selectedConsole.bookingId,
                       );
                       if (!mounted || selection == null || !selection.isSquad) {
                         return;
@@ -2255,15 +1840,10 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
         );
       }
 
-      final bookable = consoleOptions
-          .where((o) => (o['total_available'] as int? ?? 0) > 0)
-          .toList();
-      if (preferredIndex >= 0 || bookable.length == 1) {
+      if (preferredIndex >= 0 || consoleOptions.length == 1) {
         // A console was already tapped on the cafe page, or there is only one
         // to choose; don't ask.
-        await launch(
-          preferredIndex >= 0 ? consoleOptions[preferredIndex] : bookable.first,
-        );
+        await launch(consoleOptions[preferredIndex >= 0 ? preferredIndex : 0]);
         return null;
       }
 
@@ -2348,10 +1928,8 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                                 itemBuilder: (context, index) {
                                   final option = consoleOptions[index];
                                   final isSelected = selectedIndex == index;
-                                  final totalAvailable =
-                                      option['total_available'] as int? ?? 0;
-                                  final startPrice =
-                                      option['starting_price'] as double? ?? 0;
+                                  final totalAvailable = option.count;
+                                  final startPrice = option.price;
                                   final hasAvailable = totalAvailable > 0;
                                   return GestureDetector(
                                     onTap: () {
@@ -2387,12 +1965,12 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                                               Builder(
                                                 builder: (context) {
                                                   final iconUrl =
-                                                      (option['icon'] ?? '')
-                                                          .toString();
+                                                      _getConsoleIcon(
+                                                        option.type,
+                                                      );
                                                   final fallbackIcon =
                                                       _getConsoleFallbackIcon(
-                                                        (option['type'] ?? '')
-                                                            .toString(),
+                                                        option.type,
                                                       );
                                                   if (iconUrl.isEmpty) {
                                                     return Icon(
@@ -2426,8 +2004,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                                               const SizedBox(width: 8),
                                               Expanded(
                                                 child: Text(
-                                                  (option['label'] ?? '')
-                                                      .toString(),
+                                                  option.label,
                                                   overflow:
                                                       TextOverflow.ellipsis,
                                                   style: GoogleFonts.inter(
@@ -2516,115 +2093,6 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
         },
       );
     });
-  }
-
-  String _normalizeConsoleType(String consoleName) {
-    final name = consoleName
-        .toLowerCase()
-        .replaceAll('_', ' ')
-        .replaceAll('-', ' ')
-        .trim();
-    if (name.isEmpty) return '';
-    if (name.contains('playstation 3') ||
-        RegExp(r'\bps\s*3\b').hasMatch(name)) {
-      return 'ps3';
-    }
-    if (name.contains('playstation 4') ||
-        RegExp(r'\bps\s*4\b').hasMatch(name)) {
-      return 'ps4';
-    }
-    if (name.contains('playstation 5') ||
-        RegExp(r'\bps\s*5\b').hasMatch(name)) {
-      return 'ps5';
-    }
-    if (name.contains('playstation') || RegExp(r'\bps\b').hasMatch(name)) {
-      return 'playstation';
-    }
-    if (name.contains('xbox')) return 'xbox';
-    if (name.contains('vr') || name.contains('virtual')) return 'vr_headset';
-    if (name.contains('nintendo') || name.contains('switch')) {
-      return 'nintendo_switch';
-    }
-    if (name.contains('steam') || name.contains('deck')) return 'steam_deck';
-    if (name.contains('arcade')) return 'arcade_cabinet';
-    if (name.contains('racing') || name.contains('rig')) return 'racing_rig';
-    if (name.contains('simulator')) return 'simulator';
-    if (name.contains('private') && name.contains('room')) {
-      return 'private_room';
-    }
-    if (name.contains('vip') && name.contains('room')) return 'vip_room';
-    if (name.contains('bootcamp') && name.contains('room')) {
-      return 'bootcamp_room';
-    }
-    if (name.contains('pc') || name.contains('computer')) return 'pc';
-    return name.replaceAll(' ', '_');
-  }
-
-  String _consoleDisplayLabel(String consoleName) {
-    switch (_normalizeConsoleType(consoleName)) {
-      case 'ps3':
-        return 'PS3';
-      case 'ps4':
-        return 'PS4';
-      case 'ps5':
-        return 'PS5';
-      case 'playstation':
-        return 'PLAYSTATION';
-      case 'xbox':
-        return 'XBOX';
-      case 'vr_headset':
-        return 'VR';
-      case 'nintendo_switch':
-        return 'NINTENDO SWITCH';
-      case 'steam_deck':
-        return 'STEAM DECK';
-      case 'arcade_cabinet':
-        return 'ARCADE CABINET';
-      case 'racing_rig':
-        return 'RACING RIG';
-      case 'simulator':
-        return 'SIMULATOR';
-      case 'private_room':
-        return 'PRIVATE ROOM';
-      case 'vip_room':
-        return 'VIP ROOM';
-      case 'bootcamp_room':
-        return 'BOOTCAMP ROOM';
-      case 'pc':
-        return 'PC';
-      default:
-        return consoleName.replaceAll('_', ' ').toUpperCase();
-    }
-  }
-
-  void _showSafeErrorSnackBar(BuildContext context, String message) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger != null) {
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(message),
-          backgroundColor: Colors.red,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-        ),
-      );
-      return;
-    }
-
-    final fallbackContext = Get.context;
-    if (fallbackContext != null && Overlay.maybeOf(fallbackContext) != null) {
-      AppSnackbar.show(
-        'Error',
-        message,
-        snackPosition: SnackPosition.BOTTOM,
-        backgroundColor: Colors.red,
-        colorText: Colors.white,
-      );
-      return;
-    }
-
-    debugPrint('Unable to show snackbar: $message');
   }
 
   Widget rowInfo(IconData icon, String text) => Row(
@@ -3204,14 +2672,11 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
   }
 
   String _getConsoleIcon(String consoleName) {
-    switch (_normalizeConsoleType(consoleName)) {
+    switch (consoleFamily(consoleKey(consoleName))) {
       case 'pc':
         return 'https://res.cloudinary.com/dxjjigepf/image/upload/v1755075080/pc_ah5ulv.png';
       case 'xbox':
         return 'https://res.cloudinary.com/dxjjigepf/image/upload/v1755075086/xbox_fmz0bn.png';
-      case 'ps3':
-      case 'ps4':
-      case 'ps5':
       case 'playstation':
         return 'https://res.cloudinary.com/dxjjigepf/image/upload/v1755075082/ps_krf4kw.png';
       case 'vr_headset':
@@ -3226,7 +2691,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
   }
 
   IconData _getConsoleFallbackIcon(String consoleName) {
-    switch (_normalizeConsoleType(consoleName)) {
+    switch (consoleKey(consoleName)) {
       case 'steam_deck':
         return Icons.sports_esports_outlined;
       case 'arcade_cabinet':
@@ -3247,7 +2712,10 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
   }
 
   String _getConsoleType(String consoleName) {
-    switch (_normalizeConsoleType(consoleName)) {
+    if (consoleKey(consoleName).startsWith('xbox_')) {
+      return consoleLabel(consoleName);
+    }
+    switch (consoleKey(consoleName)) {
       case 'ps3':
         return 'PS3';
       case 'ps4':
@@ -3650,46 +3118,6 @@ bool _hasPcConsole(List<Map<String, dynamic>> games) {
 
 /// Disabled state for the bottom CTA. Neutral rather than a faded green, so a
 /// closed shop never reads as a tappable primary action.
-class _ClosedCta extends StatelessWidget {
-  const _ClosedCta();
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      enabled: false,
-      label: 'Shop closed',
-      child: Container(
-        height: 54,
-        decoration: BoxDecoration(
-          color: HomeTokens.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: HomeTokens.hairline),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.lock_clock,
-              color: HomeTokens.textTertiary,
-              size: 18,
-            ),
-            const SizedBox(width: 8),
-            Text(
-              'Shop Closed',
-              style: GoogleFonts.inter(
-                color: HomeTokens.textSecondary,
-                fontSize: 14.5,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// Placeholder menu art until the vendor menu API feeds this section.
 const List<Map<String, String>> _kSampleMenu = [
   {

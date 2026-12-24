@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -5,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hash/app/modules/home/widgets/home_design.dart';
 import 'package:hash/core/utils/haptics.dart';
-import 'package:lottie/lottie.dart';
 
 /// Café rail card in an Apple "Today card" style: full-bleed photo with
 /// continuous corners, frosted status pills on top and a frosted info bar
@@ -16,20 +16,18 @@ class CafeCard extends StatefulWidget {
     required this.width,
     required this.name,
     required this.imageUrl,
-    required this.isOpen,
+    required this.openState,
     required this.distanceLabel,
-    required this.fillingFast,
     required this.onTap,
   });
 
   final double width;
   final String name;
   final String imageUrl;
-  final bool isOpen;
+  final CafeOpenState openState;
 
   /// e.g. "3.2 km · ~10 min" or "-- km".
   final String distanceLabel;
-  final bool fillingFast;
   final VoidCallback onTap;
 
   static const _padIcon =
@@ -151,50 +149,27 @@ class _CafeCardState extends State<CafeCard> {
                     right: 12,
                     child: Row(
                       children: [
-                        _glassPill(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 7,
-                                height: 7,
-                                decoration: BoxDecoration(
-                                  color: widget.isOpen ? _green : _red,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                widget.isOpen ? 'Open' : 'Closed',
-                                style: _text(
-                                  12,
-                                  Colors.white,
-                                  weight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Spacer(),
-                        if (widget.fillingFast)
+                        if (widget.openState != CafeOpenState.unknown)
                           _glassPill(
                             Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: Lottie.asset(
-                                    'assets/fire.json',
-                                    fit: BoxFit.contain,
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: widget.openState.isOpen
+                                        ? _green
+                                        : _red,
+                                    shape: BoxShape.circle,
                                   ),
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 6),
                                 Text(
-                                  'Filling Fast',
+                                  widget.openState.label,
                                   style: _text(
                                     12,
-                                    const Color(0xFFFFD60A),
+                                    Colors.white,
                                     weight: FontWeight.w600,
                                   ),
                                 ),

@@ -5,6 +5,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -318,6 +319,7 @@ class _LfgLobbyViewState extends State<LfgLobbyView> {
       body: Column(
         children: [
           _buildLobbyBanner(),
+          if (widget.post.cafeId case final cafeId?) _buildCafeRow(cafeId),
           Expanded(
             child: StreamBuilder<List<LfgLobbyMessage>>(
               stream: _service.watchLobbyMessages(widget.post.uid),
@@ -375,6 +377,34 @@ class _LfgLobbyViewState extends State<LfgLobbyView> {
             ),
           ),
           _buildComposer(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCafeRow(int cafeId) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 12, 0),
+      child: Row(
+        children: [
+          const Icon(Icons.storefront_rounded, color: _green, size: 18),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              'Meeting at ${widget.post.cafeName.isEmpty ? 'a gaming cafe' : widget.post.cafeName}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.inter(color: Colors.white, fontSize: 12),
+            ),
+          ),
+          FilledButton(
+            onPressed: () => openCafeById(cafeId, startBooking: true),
+            style: FilledButton.styleFrom(
+              backgroundColor: _green,
+              foregroundColor: Colors.black,
+            ),
+            child: const Text('Book'),
+          ),
         ],
       ),
     );

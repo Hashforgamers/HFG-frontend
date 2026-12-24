@@ -171,7 +171,12 @@ void main() {
     test('only links with a real screen count as openable', () {
       expect(DeepLinkService.opensScreen(Uri.parse('hash://shop')), isTrue);
       expect(DeepLinkService.opensScreen(Uri.parse('hash://wallet')), isTrue);
-      expect(DeepLinkService.opensScreen(Uri.parse('hash://cafe/1')), isFalse);
+      expect(DeepLinkService.opensScreen(Uri.parse('hash://cafe/1')), isTrue);
+      expect(
+        DeepLinkService.opensScreen(Uri.parse('hash://bookings/1')),
+        isTrue,
+      );
+      expect(DeepLinkService.opensScreen(Uri.parse('hash://host/1')), isFalse);
       expect(DeepLinkService.opensScreen(Uri.parse('hash://nope')), isFalse);
     });
   });

@@ -11,6 +11,9 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
+import 'package:hash/app/modules/arena/utils/cafe_share_link.dart';
+import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/app/modules/arena/views/search_result.dart';
 import 'package:hash/app/modules/arena/services/nearby_player_location_service.dart';
 import 'package:hash/app/modules/chat/models/chat_user_model.dart';
@@ -38,13 +41,11 @@ import 'package:flutter/services.dart'
 import 'package:geocoding/geocoding.dart';
 import 'package:flutter_polyline_points/flutter_polyline_points.dart'
     hide NetworkProvider;
-import 'package:hash/app/modules/arena/utils/arena_games_extractor.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:hash/app/modules/arena/controllers/cafe_controller.dart';
 import 'package:hash/app/modules/arena/widgets/map_cafe_card.dart';
 import '../../../../utils/service.dart';
 import '../../../../utils/widgets/loader.dart';
-import 'arena_view_detailed.dart';
 
 class ArenaView extends StatefulWidget {
   const ArenaView({super.key});
@@ -557,16 +558,14 @@ class _ArenaViewState extends State<ArenaView> {
     return roomId;
   }
 
-  Future<void> _invitePlayerToCafe(Map<String, dynamic> player) async {
+  /// Lets the gamer choose one of the listed cafes; null when they do not.
+  Future<Map<String, dynamic>?> _pickCafe() async {
     final cafes = _sortCafesByDistance(_filteredCafes.toList());
     if (cafes.isEmpty) {
-      AppSnackbar.show(
-        'Cafe invite',
-        'No nearby cafes are available to invite to.',
-      );
-      return;
+      AppSnackbar.show('No cafes', 'No nearby cafes are available right now.');
+      return null;
     }
-    final cafe = await Get.bottomSheet<Map<String, dynamic>>(
+    return Get.bottomSheet<Map<String, dynamic>>(
       SafeArea(
         child: Container(
           constraints: const BoxConstraints(maxHeight: 520),
@@ -637,6 +636,10 @@ class _ArenaViewState extends State<ArenaView> {
       ),
       isScrollControlled: true,
     );
+  }
+
+  Future<void> _invitePlayerToCafe(Map<String, dynamic> player) async {
+    final cafe = await _pickCafe();
     if (cafe == null) return;
     final roomId = await _roomForPlayer(player);
     if (roomId == null) return;
@@ -648,7 +651,9 @@ class _ArenaViewState extends State<ArenaView> {
     final chat = Get.find<ChatService>();
     await chat.sendTextMessage(
       roomId: roomId,
-      text: '🎮 Want to play at $name? ${_formatAddress(cafe)}$mapsLink',
+      text:
+          '🎮 Want to play at $name? ${_formatAddress(cafe)}$mapsLink\n'
+          'Book a slot: ${cafeShareLink(cafe['vendor_id'])}',
     );
     Get.to(() => ChatRoomView(roomId: roomId));
   }
@@ -1312,179 +1317,6 @@ class _ArenaViewState extends State<ArenaView> {
     ].where((part) => part.isNotEmpty).toList();
 
     return parts.join(', ');
-  }
-
-  String _formatOpeningHours(Map<String, dynamic> cafe) {
-    // Get opening and closing times from the API response
-    final openingTime = cafe['opening_time'] ?? '';
-    final closingTime = cafe['closing_time'] ?? '';
-
-    if (openingTime.isNotEmpty && closingTime.isNotEmpty) {
-      // Format the times to be more readable (remove seconds)
-      final formattedOpening = _formatTimeForDisplay(openingTime);
-      final formattedClosing = _formatTimeForDisplay(closingTime);
-      return '$formattedOpening - $formattedClosing';
-    }
-
-    // Fallback to status
-    final status = cafe['status'];
-    if (status == 'active' || status == 'verified') {
-      return 'Open';
-    } else if (status == 'pending_verification' || status == 'inactive') {
-      return 'Pending Verification';
-    }
-
-    return 'Hours not available';
-  }
-
-  String _formatTimeForDisplay(String timeStr) {
-    try {
-      // Remove seconds from time format like "09:00:00" -> "09:00"
-      if (timeStr.contains(':')) {
-        final parts = timeStr.split(':');
-        if (parts.length >= 2) {
-          return '${parts[0]}:${parts[1]}';
-        }
-      }
-      return timeStr;
-    } catch (e) {
-      return timeStr;
-    }
-  }
-
-  bool _isShopOpen(Map<String, dynamic> cafe) {
-    final apiFlagKeys = [
-      'shop_open',
-      'is_open',
-      'isOpen',
-      'open_close_flag',
-      'currently_open',
-      'is_available',
-    ];
-    for (final key in apiFlagKeys) {
-      final parsed = _parseApiBool(cafe[key]);
-      if (parsed != null) {
-        return parsed;
-      }
-    }
-
-    // Check for status field
-    final status = cafe['status'];
-    if (status != null) {
-      final statusText = status.toString().toLowerCase();
-      // For pending_verification status, determine based on opening hours
-      if (statusText == 'pending_verification') {
-        return _isCurrentlyOpen(cafe);
-      }
-      if (statusText == 'closed' || statusText == 'inactive') return false;
-      return statusText == 'active' ||
-          statusText == 'verified' ||
-          statusText == 'open' ||
-          statusText == 'operational';
-    }
-
-    // Check for operating_status field
-    final operatingStatus = cafe['operating_status'];
-    if (operatingStatus != null) {
-      return operatingStatus == 'open' || operatingStatus == 'active';
-    }
-
-    // Check for availability field
-    final availability = cafe['availability'];
-    if (availability != null) {
-      return availability == 'available' || availability == 'open';
-    }
-
-    // Determine status based on opening/closing times
-    return _isCurrentlyOpen(cafe);
-  }
-
-  bool? _parseApiBool(dynamic value) {
-    if (value == null) return null;
-    if (value is bool) return value;
-    if (value is num) return value == 1;
-    if (value is String) {
-      final v = value.trim().toLowerCase();
-      if (v == 'true' || v == '1' || v == 'yes' || v == 'open') return true;
-      if (v == 'false' || v == '0' || v == 'no' || v == 'closed') {
-        return false;
-      }
-    }
-    return null;
-  }
-
-  bool _isCurrentlyOpen(Map<String, dynamic> cafe) {
-    try {
-      // Get opening and closing times from the API response
-      final openingTime = cafe['opening_time'] ?? '';
-      final closingTime = cafe['closing_time'] ?? '';
-
-      if (openingTime.isEmpty || closingTime.isEmpty) {
-        return false; // Can't determine without times
-      }
-
-      // Parse current time
-      final now = DateTime.now();
-      final currentTime =
-          '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-
-      // Parse opening and closing times
-      final opening = _parseTime(openingTime);
-      final closing = _parseTime(closingTime);
-      final current = _parseTime(currentTime);
-
-      if (opening == null || closing == null || current == null) {
-        return false;
-      }
-
-      // Handle cases where closing time is on the next day (e.g., 23:00 - 02:00)
-      if (closing < opening) {
-        // Shop is open if current time is after opening OR before closing
-        return current >= opening || current <= closing;
-      } else {
-        // Normal case: opening time is before closing time
-        return current >= opening && current <= closing;
-      }
-    } catch (e) {
-      return false;
-    }
-  }
-
-  int? _parseTime(String timeStr) {
-    try {
-      // Handle various time formats: "09:00", "9:00", "9:00 AM", "09:00:00"
-      final cleanTime = timeStr.trim().toUpperCase();
-
-      // Remove AM/PM and convert to 24-hour format
-      String time24 = cleanTime;
-      if (cleanTime.contains('AM') || cleanTime.contains('PM')) {
-        final parts = cleanTime.split(' ');
-        final time = parts[0];
-        final period = parts[1];
-
-        final timeParts = time.split(':');
-        int hour = int.parse(timeParts[0]);
-        int minute = timeParts.length > 1 ? int.parse(timeParts[1]) : 0;
-
-        if (period == 'PM' && hour != 12) {
-          hour += 12;
-        } else if (period == 'AM' && hour == 12) {
-          hour = 0;
-        }
-
-        time24 =
-            '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
-      }
-
-      // Convert to minutes since midnight for easy comparison
-      final parts = time24.split(':');
-      final hour = int.parse(parts[0]);
-      final minute = int.parse(parts[1]);
-
-      return hour * 60 + minute;
-    } catch (e) {
-      return null;
-    }
   }
 
   void _addUserMarker() {
@@ -2590,6 +2422,7 @@ class _ArenaViewState extends State<ArenaView> {
     var mode = 'Ranked';
     var micOn = true;
     var durationHours = 2;
+    Map<String, dynamic>? cafe;
     final noteController = TextEditingController();
     final published = await showModalBottomSheet<bool>(
       context: context,
@@ -2713,6 +2546,36 @@ class _ArenaViewState extends State<ArenaView> {
                         ),
                       ],
                     ),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(
+                        Icons.storefront_rounded,
+                        color: Color(0xFF00DC00),
+                      ),
+                      title: Text(
+                        '${cafe?['cafe_name'] ?? 'Add a cafe (optional)'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      trailing: cafe == null
+                          ? const Icon(
+                              Icons.chevron_right_rounded,
+                              color: Colors.white54,
+                            )
+                          : IconButton(
+                              tooltip: 'Remove cafe',
+                              color: Colors.white54,
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () => setSheetState(() => cafe = null),
+                            ),
+                      onTap: () async {
+                        final picked = await _pickCafe();
+                        if (picked != null && sheetContext.mounted) {
+                          setSheetState(() => cafe = picked);
+                        }
+                      },
+                    ),
                     TextField(
                       controller: noteController,
                       maxLength: 80,
@@ -2740,6 +2603,10 @@ class _ArenaViewState extends State<ArenaView> {
                               mode: mode,
                               micOn: micOn,
                               note: noteController.text,
+                              cafeId: int.tryParse(
+                                '${cafe?['vendor_id'] ?? ''}',
+                              ),
+                              cafeName: cafe?['cafe_name']?.toString(),
                               duration: Duration(hours: durationHours),
                             );
                             if (sheetContext.mounted) {
@@ -2938,21 +2805,7 @@ class _ArenaViewState extends State<ArenaView> {
       _smoothMoveCamera(pos, zoom: 16);
       _refreshCafeMarkers();
       await Future.delayed(const Duration(milliseconds: 600));
-      await Get.to(
-        () => ArenaDetailView(
-          images: images,
-          title: cafe['cafe_name'] ?? 'Unknown Cafe',
-          address: _formatAddress(cafe),
-          openingHours: _formatOpeningHours(cafe),
-          availableGames: extractArenaAvailableGames(cafe),
-          amenities: cafe['amenities'] ?? [],
-          phone: cafe['phone'] ?? 'Phone not available',
-          email: cafe['email'] ?? 'Email not available',
-          ownerName: cafe['owner_name'] ?? 'Owner not available',
-          reviews: cafe['reviews'] ?? ['Great place!'],
-          vendorId: cafe['vendor_id'] ?? 0,
-        ),
-      );
+      await openCafe(cafe, images: images);
     }
 
     return LayoutBuilder(
@@ -2971,7 +2824,7 @@ class _ArenaViewState extends State<ArenaView> {
                 cafe['cafe_name']?.toString() ?? 'Unknown Cafe',
               ),
               imageUrl: img,
-              isOpen: _isShopOpen(cafe),
+              openState: cafeOpenState(cafe),
               distance: _distanceFuture(id, pos),
               onTap: openDetails,
               onDirections: pos == null ? null : () => _drawRoute(pos),

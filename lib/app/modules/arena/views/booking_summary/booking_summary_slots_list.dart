@@ -41,7 +41,7 @@ class _BookingSummarySlotsListState extends State<BookingSummarySlotsList> {
     final hasOverflow = sortedSlots.length > 4;
     final totalPrice = sortedSlots.fold<double>(
       0,
-      (sum, slot) => sum + ((slot['price'] ?? 50.0) as num).toDouble(),
+      (sum, slot) => sum + ((slot['price'] ?? 0) as num).toDouble(),
     );
 
     return BookingCard(
@@ -87,7 +87,7 @@ class _BookingSummarySlotsListState extends State<BookingSummarySlotsList> {
                   borderRadius: BorderRadius.circular(BookingRadius.pill),
                 ),
                 child: Text(
-                  '${Money.symbol}${totalPrice.toStringAsFixed(0)}',
+                  Money.format(totalPrice),
                   style: GoogleFonts.inter(
                     color: BookingColors.success,
                     fontSize: 13,
@@ -107,10 +107,9 @@ class _BookingSummarySlotsListState extends State<BookingSummarySlotsList> {
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (context, index) {
                 final slot = visibleSlots[index];
-                final slotPrice = ((slot['price'] ?? 50.0) as num).toDouble();
+                final slotPrice = ((slot['price'] ?? 0) as num).toDouble();
                 final consoleLabel =
-                    (slot['console_label'] ??
-                            '${widget.consoleType} ${slot['pc_index']}')
+                    (slot['console_label'] ?? 'Any ${widget.consoleType}')
                         .toString();
 
                 return Container(
@@ -182,7 +181,7 @@ class _BookingSummarySlotsListState extends State<BookingSummarySlotsList> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        '${Money.symbol}${slotPrice.toStringAsFixed(0)}',
+                        Money.format(slotPrice),
                         style: GoogleFonts.inter(
                           color: BookingColors.textPrimary,
                           fontSize: 13,

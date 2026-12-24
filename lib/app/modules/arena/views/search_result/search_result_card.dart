@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:hash/app/modules/arena/utils/cafe_open_state.dart';
 import 'package:hash/app/modules/arena/views/search_result/search_result_feature_chips.dart';
 import 'package:hash/core/utils/haptics.dart';
 
@@ -14,11 +15,10 @@ class SearchResultCard extends StatelessWidget {
   final String imageUrl;
   final String address;
   final List<String> features;
-  final bool isOpen;
+  final CafeOpenState openState;
   final String distanceLabel;
   final String? etaLabel;
-  final double rating;
-  final VoidCallback? onViewDetails;
+  final VoidCallback onViewDetails;
 
   const SearchResultCard({
     super.key,
@@ -27,10 +27,9 @@ class SearchResultCard extends StatelessWidget {
     required this.imageUrl,
     required this.address,
     required this.features,
-    required this.isOpen,
+    required this.openState,
     required this.distanceLabel,
     required this.etaLabel,
-    required this.rating,
     required this.onViewDetails,
   });
 
@@ -38,7 +37,6 @@ class SearchResultCard extends StatelessWidget {
   static const _red = Color(0xFFFF453A);
   static const _card = Color(0xFF1C1C1E);
   static const _secondary = Color(0x99EBEBF5);
-  static const _fill = Color(0x3D767680);
 
   TextStyle _text(double size, Color color, {FontWeight? weight}) =>
       GoogleFonts.inter(
@@ -75,12 +73,10 @@ class SearchResultCard extends StatelessWidget {
             color: _card,
           ),
           child: InkWell(
-            onTap: isOpen
-                ? () {
-                    Haptics.selection();
-                    onViewDetails?.call();
-                  }
-                : null,
+            onTap: () {
+              Haptics.selection();
+              onViewDetails();
+            },
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -108,7 +104,7 @@ class SearchResultCard extends StatelessWidget {
                                 ),
                               ),
                             ),
-                      if (!isOpen) const ColoredBox(color: Color(0x66000000)),
+
                       const DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
@@ -130,30 +126,31 @@ class SearchResultCard extends StatelessWidget {
                         right: 10,
                         child: Row(
                           children: [
-                            _glassPill(
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      color: isOpen ? _green : _red,
-                                      shape: BoxShape.circle,
+                            if (openState != CafeOpenState.unknown)
+                              _glassPill(
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: openState.isOpen ? _green : _red,
+                                        shape: BoxShape.circle,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    isOpen ? 'Open' : 'Closed',
-                                    style: _text(
-                                      12,
-                                      Colors.white,
-                                      weight: FontWeight.w600,
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      openState.label,
+                                      style: _text(
+                                        12,
+                                        Colors.white,
+                                        weight: FontWeight.w600,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
                             const Spacer(),
                             if (type.isNotEmpty)
                               _glassPill(
@@ -192,35 +189,6 @@ class SearchResultCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (rating > 0) ...[
-                            const SizedBox(width: 10),
-                            Container(
-                              padding: const EdgeInsets.fromLTRB(7, 3, 8, 3),
-                              decoration: const ShapeDecoration(
-                                shape: StadiumBorder(),
-                                color: _fill,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.star_rounded,
-                                    color: Color(0xFFFFD60A),
-                                    size: 15,
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Text(
-                                    rating.toStringAsFixed(1),
-                                    style: _text(
-                                      13,
-                                      Colors.white,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -267,24 +235,6 @@ class SearchResultCard extends StatelessWidget {
   }
 
   Widget _action() {
-    if (!isOpen) {
-      return Container(
-        height: 44,
-        alignment: Alignment.center,
-        decoration: const ShapeDecoration(shape: StadiumBorder(), color: _fill),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.schedule_rounded, size: 16, color: _secondary),
-            const SizedBox(width: 6),
-            Text(
-              'Closed right now',
-              style: _text(14.5, _secondary, weight: FontWeight.w600),
-            ),
-          ],
-        ),
-      );
-    }
     return Material(
       color: _green,
       shape: const StadiumBorder(),
@@ -292,13 +242,15 @@ class SearchResultCard extends StatelessWidget {
         customBorder: const StadiumBorder(),
         onTap: () {
           Haptics.selection();
-          onViewDetails?.call();
+          onViewDetails();
         },
         child: SizedBox(
           height: 44,
           child: Center(
             child: Text(
-              'Book Now',
+              openState == CafeOpenState.closedToday
+                  ? 'Book another day'
+                  : 'Book Now',
               style: _text(15.5, Colors.black, weight: FontWeight.w700),
             ),
           ),

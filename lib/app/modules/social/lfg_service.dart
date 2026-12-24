@@ -12,6 +12,8 @@ class LfgPost {
     required this.micOn,
     required this.note,
     required this.expiresAt,
+    this.cafeId,
+    this.cafeName = '',
   });
 
   final String uid;
@@ -22,6 +24,10 @@ class LfgPost {
   final bool micOn;
   final String note;
   final DateTime expiresAt;
+
+  /// The cafe the squad wants to meet at, if the post names one.
+  final int? cafeId;
+  final String cafeName;
 
   factory LfgPost.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data() ?? const <String, dynamic>{};
@@ -34,6 +40,8 @@ class LfgPost {
       mode: (data['mode'] ?? 'Chill').toString(),
       micOn: data['mic_on'] == true,
       note: (data['note'] ?? '').toString(),
+      cafeId: int.tryParse('${data['cafe_id'] ?? ''}'),
+      cafeName: (data['cafe_name'] ?? '').toString(),
       expiresAt:
           (data['expires_at'] as Timestamp?)?.toDate() ??
           DateTime.fromMillisecondsSinceEpoch(0),
@@ -236,6 +244,8 @@ class LfgService {
     required String mode,
     required bool micOn,
     required String note,
+    int? cafeId,
+    String? cafeName,
     Duration duration = const Duration(hours: 2),
   }) async {
     final uid = currentUid;
@@ -255,6 +265,9 @@ class LfgService {
         'mode': mode,
         'mic_on': micOn,
         'note': note.trim(),
+        // Written even when null: the post is merged into the previous one.
+        'cafe_id': cafeId,
+        'cafe_name': cafeName,
         'is_active': true,
         'owner_id': uid,
         'member_ids': FieldValue.arrayUnion([uid]),

@@ -633,7 +633,10 @@ class ChatService extends GetxService with WidgetsBindingObserver {
     final uid = currentUid;
     if (uid == null) throw Exception('Please sign in to open this chat.');
     await ensureCurrentUserProfile();
-    final members = <String>{uid, ...memberNames.keys.where((id) => id.isNotEmpty)};
+    final members = <String>{
+      uid,
+      ...memberNames.keys.where((id) => id.isNotEmpty),
+    };
     await _roomsRef.doc(roomId).set({
       'id': roomId,
       'type': 'group',
@@ -1334,11 +1337,9 @@ class ChatService extends GetxService with WidgetsBindingObserver {
       path: '/$safeEventId',
       queryParameters: {'team_id': safeTeamId},
     ).toString();
-    final webLink = Uri.https(
-      kWebHost,
-      '/tournaments/$safeEventId',
-      {'team_id': safeTeamId},
-    ).toString();
+    final webLink = Uri.https(kWebHost, '/tournaments/$safeEventId', {
+      'team_id': safeTeamId,
+    }).toString();
     final previewText =
         '$senderName shared a team invite: $safeTeamName\n$deepLink\n$webLink';
 
@@ -1400,6 +1401,7 @@ class ChatService extends GetxService with WidgetsBindingObserver {
 
   Future<void> sendArenaBookingInviteMessage({
     required String roomId,
+    required int vendorId,
     required String cafeName,
     required String consoleType,
     required String bookingDate,
@@ -1450,6 +1452,7 @@ class ChatService extends GetxService with WidgetsBindingObserver {
       'text': previewText,
       'type': 'arena_booking_invite',
       'meta': {
+        'vendor_id': vendorId,
         'cafe_name': safeCafeName,
         'console_type': safeConsoleType,
         'booking_date': safeBookingDate,

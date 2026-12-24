@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -7,6 +8,8 @@ import 'package:hash/app/data/services/user_controller.dart';
 import 'package:hash/app/modules/arena/controllers/booking_controller.dart';
 import 'package:hash/app/modules/arena/views/menu_view.dart';
 import 'package:hash/core/network/api_endpoints.dart';
+import 'package:hash/core/network/api_error_handler.dart';
+import 'package:hash/core/network/confirm_with_retry.dart';
 import 'package:hash/core/repositories/model/capture_payment_model.dart';
 import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
 import 'package:hash/core/service/fb_events_service.dart';
@@ -139,10 +142,9 @@ class BookingFoodOrderService {
 
     _showLoadingDialog('Confirming meal order...');
     try {
-      await _remoteRepo.addMealsToBooking(
+      await _addPaidMeals(
         bookingId: bookingId,
         meals: meals,
-        settleOnRelease: false,
         modeOfPayment: paymentMode.apiValue,
       );
       _refreshBookings();
@@ -178,16 +180,51 @@ class BookingFoodOrderService {
         }),
       );
     } catch (e) {
+      _refreshBookings();
       _hideLoadingDialog();
-      if (!context.mounted) return;
       Haptics.error();
-      _showSnack(
-        context,
-        title: 'Order failed',
-        message:
-            'Payment succeeded, but meal confirmation failed. Please contact support with payment id $paymentId.',
-        isError: true,
+      await Get.dialog<void>(
+        AlertDialog(
+          backgroundColor: const Color(0xFF111111),
+          title: Text(
+            'Food not confirmed',
+            style: GoogleFonts.inter(color: Colors.white, fontSize: 18),
+          ),
+          content: SelectableText(
+            '${_errorText(e)}\n\n'
+            'Check this booking in My Bookings before you order again. If the '
+            'food is missing, contact support with payment ID $paymentId.',
+            style: GoogleFonts.inter(color: Colors.white70, fontSize: 13),
+          ),
+          actions: [
+            TextButton(onPressed: Get.back<void>, child: const Text('OK')),
+          ],
+        ),
       );
+    }
+  }
+
+  /// Adds food that is already paid for. While the outcome is unknown it sends
+  /// the same request again, never a second payment: the server uses each
+  /// payment once.
+  Future<void> _addPaidMeals({
+    required String bookingId,
+    required List<Map<String, dynamic>> meals,
+    required String modeOfPayment,
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await _remoteRepo.addMealsToBooking(
+          bookingId: bookingId,
+          meals: meals,
+          settleOnRelease: false,
+          modeOfPayment: modeOfPayment,
+        );
+        return;
+      } catch (error) {
+        if (isClearRefusal(error) || attempt == 3) rethrow;
+        await Future.delayed(const Duration(seconds: 3));
+      }
     }
   }
 
@@ -325,7 +362,7 @@ class BookingFoodOrderService {
                         const SizedBox(width: 10),
                         choiceChip(
                           BookingMealPaymentMode.credit,
-                          'Credit',
+                          'Pay online',
                           Icons.receipt_long_rounded,
                         ),
                       ],
@@ -453,7 +490,8 @@ class BookingFoodOrderService {
         if (prefill.isNotEmpty) 'prefill': prefill,
       });
       Haptics.cta();
-      return completer.future.timeout(
+      // Awaited here: `finally` drops the listeners this waits for.
+      return await completer.future.timeout(
         const Duration(minutes: 4),
         onTimeout: () => null,
       );
@@ -647,6 +685,7 @@ class BookingFoodOrderService {
   }
 
   String _errorText(Object error) {
+    if (error is DioException) return ApiErrorHandler.refusalMessage(error);
     return error.toString().replaceFirst('Exception: ', '').trim();
   }
 
