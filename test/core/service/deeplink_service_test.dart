@@ -168,6 +168,19 @@ void main() {
       expect(parse('hash://shop/whatever').isValid, isFalse);
     });
 
+    test('cafe tournament links keep the invited team', () {
+      final poster = parse('https://www.hashforgamers.com/cup/e1');
+      expect(poster.type, DeepLinkType.cup);
+      expect(poster.id, 'e1');
+      expect(poster.secondaryId, isNull);
+      final invite = parse('https://www.hashforgamers.com/cup/e1?team_id=T7');
+      expect(invite.type, DeepLinkType.cup);
+      expect(invite.secondaryId, 'T7');
+      expect(parse('hash://cup/e1').id, 'e1');
+      expect(parse('https://www.hashforgamers.com/cup').isValid, isFalse);
+      expect(DeepLinkService.opensScreen(Uri.parse('hash://cup/e1')), isTrue);
+    });
+
     test('only links with a real screen count as openable', () {
       expect(DeepLinkService.opensScreen(Uri.parse('hash://shop')), isTrue);
       expect(DeepLinkService.opensScreen(Uri.parse('hash://wallet')), isTrue);

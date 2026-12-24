@@ -10,6 +10,7 @@
 ///   `stream_id`, `new_notification`; shop `store_order`/`order_update` +
 ///   `order_id`, `store_review` + `order_id`, `store_promotion`; and
 ///   `community_*` with a tournament `reference_id`.
+///   `tournament` + `source: cafe` + `event_id` is a cafe's own tournament.
 /// - `route`: a named app route such as `/wallet`.
 sealed class PushTarget {
   const PushTarget();
@@ -97,6 +98,11 @@ abstract final class PushRouter {
         );
       case 'store_promotion':
         return PushDeepLink(_link('shop'));
+      case 'tournament' when _s(data, 'source') == 'cafe':
+        final eventId = _s(data, 'event_id').isNotEmpty
+            ? _s(data, 'event_id')
+            : _s(data, 'reference_id');
+        if (eventId.isNotEmpty) return PushDeepLink(_link('cup/$eventId'));
       case 'new_notification':
         return PushNamedRoute(notificationsRoute, arguments: data);
     }

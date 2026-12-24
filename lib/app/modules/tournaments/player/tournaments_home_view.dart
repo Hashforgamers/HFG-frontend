@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:get/get.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_card.dart';
+import 'package:hash/config/feature_flags.dart';
 
 import '../../../routes/app_routes.dart';
 import '../data/tournament_api.dart';
@@ -153,6 +155,13 @@ class _TournamentsHomeViewState extends State<TournamentsHomeView> {
                 ),
               ),
               SliverToBoxAdapter(child: _filters()),
+              if (FeatureFlags.cafeTournamentsEnabled)
+                const SliverToBoxAdapter(
+                  child: CafeTournamentsSection(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
+                    title: TSectionTitle('At gaming cafes'),
+                  ),
+                ),
               ..._body(),
               const SliverToBoxAdapter(child: SizedBox(height: 120)),
             ],

@@ -40,6 +40,8 @@ import 'package:hash/app/modules/home/widgets/home_design.dart';
 import '../controllers/games_controller.dart';
 import 'package:hash/core/localization/app_region.dart';
 import 'package:hash/utils/widgets/home_section_title.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_card.dart';
+import 'package:hash/config/feature_flags.dart';
 
 class ArenaDetailView extends StatefulWidget {
   final String title;
@@ -1693,6 +1695,15 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                       ),
                     ),
                     _buildPassesSection(),
+                    if (FeatureFlags.cafeTournamentsEnabled)
+                      CafeTournamentsSection(
+                        vendorId: widget.vendorId,
+                        padding: const EdgeInsets.only(top: 28),
+                        title: const HomeSectionTitle(
+                          title: 'Tournaments ',
+                          accent: 'here',
+                        ),
+                      ),
                     sectionGap,
                     gameTitlesGrid(_gamesController),
                     const HomeSectionTitle(title: 'Visit ', accent: 'Info'),

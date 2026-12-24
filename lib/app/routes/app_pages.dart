@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_view.dart';
 import 'package:get/get.dart';
 import 'package:hash/app/modules/chat/views/chat_inbox_view.dart';
 import 'package:hash/app/modules/notifications/views/notifications_view.dart';
@@ -95,6 +96,10 @@ class AppPages {
     GetPage(
       name: AppRoutes.TOURNAMENT_DETAIL,
       page: () => const TournamentDetailView(),
+    ),
+    GetPage(
+      name: AppRoutes.CAFE_TOURNAMENT,
+      page: () => const CafeTournamentView(),
     ),
     GetPage(
       name: AppRoutes.MY_TOURNAMENTS,

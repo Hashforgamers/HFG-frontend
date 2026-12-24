@@ -18,6 +18,7 @@ abstract final class AppRemoteConfig {
   static const String onboardingFirstMatchEnabledKey =
       'onboarding_first_match_enabled';
   static const String tournamentsEnabledKey = 'tournaments_enabled';
+  static const String cafeTournamentsEnabledKey = 'cafe_tournaments_enabled';
 
   @visibleForTesting
   static const Map<String, Object> defaults = {
@@ -28,10 +29,12 @@ abstract final class AppRemoteConfig {
     onboardingFirstMatchEnabledKey: true,
     // Off unless switched on from Push Studio (Play contest policy).
     tournamentsEnabledKey: false,
+    cafeTournamentsEnabledKey: false,
   };
 
   static bool _ready = false;
   static bool? _tournamentsSession;
+  static bool? _cafeTournamentsSession;
 
   static Future<void> init() async {
     try {
@@ -62,6 +65,7 @@ abstract final class AppRemoteConfig {
       debugPrint('[AppRemoteConfig] init failed: $e');
     }
     _tournamentsSession = _bool(tournamentsEnabledKey);
+    _cafeTournamentsSession = _bool(cafeTournamentsEnabledKey);
   }
 
   static bool _bool(String key) {
@@ -105,6 +109,11 @@ abstract final class AppRemoteConfig {
   /// (read once at startup) so tabs never appear or vanish mid-use.
   static bool get tournamentsEnabled =>
       _tournamentsSession ?? (defaults[tournamentsEnabledKey]! as bool);
+
+  /// Tournaments hosted by gaming cafes, separate from [tournamentsEnabled].
+  /// Fixed for the app session too.
+  static bool get cafeTournamentsEnabled =>
+      _cafeTournamentsSession ?? (defaults[cafeTournamentsEnabledKey]! as bool);
 
   /// New users go straight from signup into an easy 1v1 Ludo match.
   static bool get onboardingFirstMatchEnabled =>

@@ -951,7 +951,8 @@ class _UserProfileViewState extends State<UserProfileView> {
 
   Widget _buildFeatureGrid(String email) {
     final features = [
-      if (FeatureFlags.tournamentsEnabled)
+      if (FeatureFlags.tournamentsEnabled ||
+          FeatureFlags.cafeTournamentsEnabled)
         (
           'My tournaments',
           'Compete & manage',

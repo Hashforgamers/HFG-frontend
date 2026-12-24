@@ -18,4 +18,5 @@ abstract class AppRoutes {
   static const TOURNAMENT_DETAIL = '/tournament-detail';
   static const MANAGE_TOURNAMENT = '/manage-tournament';
   static const MY_TOURNAMENTS = '/my-tournaments';
+  static const CAFE_TOURNAMENT = '/cafe-tournament';
 }

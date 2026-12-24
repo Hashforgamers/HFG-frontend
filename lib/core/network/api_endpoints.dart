@@ -210,6 +210,12 @@ class ApiEndpoints {
   static String get eventsPublic => '$userOnboardBaseUrl/api/events/public';
   static String eventById(String eventId) =>
       '$userOnboardBaseUrl/api/events/$eventId';
+  static String eventMatches(String eventId) =>
+      '$userOnboardBaseUrl/api/events/$eventId/matches';
+  static String eventEntry(String eventId) =>
+      '$userOnboardBaseUrl/api/events/$eventId/entry';
+  static String get myCafeTournaments =>
+      '$userOnboardBaseUrl/api/me/tournaments';
   static String eventTeams(String eventId) =>
       '$userOnboardBaseUrl/api/events/$eventId/teams';
   static String eventRegister(String eventId) =>

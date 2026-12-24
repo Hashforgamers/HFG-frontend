@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:get/get.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_api.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_card.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_models.dart';
 import 'package:hash/app/modules/chat/views/chat_room_view.dart';
+import 'package:hash/config/feature_flags.dart';
 
 import '../data/dispute_chat_auth.dart';
 import '../data/tournament_api.dart';
@@ -10,39 +14,36 @@ import '../ui/tournament_theme.dart';
 import '../ui/tournament_widgets.dart';
 import 'tournaments_home_view.dart';
 
-/// Joined tournaments, team invites, disputes and prize payouts.
-/// Arguments: `{'tab': 'joined' | 'invites' | 'disputes' | 'payouts'}`.
+/// Joined tournaments, team invites, disputes and prize payouts, and entries
+/// in cafe tournaments. Arguments:
+/// `{'tab': 'joined' | 'invites' | 'disputes' | 'payouts' | 'cafes'}`.
 class MyTournamentsView extends StatelessWidget {
   const MyTournamentsView({super.key});
-  static const _tabs = ['joined', 'invites', 'disputes', 'payouts'];
 
   @override
   Widget build(BuildContext context) {
-    final initial = _tabs.indexOf(
-      jsonMap(Get.arguments)['tab']?.toString() ?? 'joined',
-    );
+    final tabs = <(String, String, Widget)>[
+      if (FeatureFlags.tournamentsEnabled) ...const [
+        ('joined', 'Joined', _JoinedTab()),
+        ('invites', 'Invites', _InvitesTab()),
+        ('disputes', 'Disputes', _DisputesTab()),
+        ('payouts', 'Prizes', _PayoutsTab()),
+      ],
+      if (FeatureFlags.cafeTournamentsEnabled)
+        const ('cafes', 'At cafes', _CafesTab()),
+    ];
+    final tab = jsonMap(Get.arguments)['tab']?.toString();
+    final initial = tabs.indexWhere((t) => t.$1 == tab);
     return DefaultTabController(
-      length: 4,
+      length: tabs.length,
       initialIndex: initial < 0 ? 0 : initial,
       child: Scaffold(
         backgroundColor: CT.bg,
         appBar: tAppBar(
           'My tournaments',
-          bottom: tTabs(const [
-            'Joined',
-            'Invites',
-            'Disputes',
-            'Prizes',
-          ], scrollable: true),
+          bottom: tTabs([for (final t in tabs) t.$2], scrollable: true),
         ),
-        body: const TabBarView(
-          children: [
-            _JoinedTab(),
-            _InvitesTab(),
-            _DisputesTab(),
-            _PayoutsTab(),
-          ],
-        ),
+        body: TabBarView(children: [for (final t in tabs) t.$3]),
       ),
     );
   }
@@ -122,6 +123,66 @@ class _JoinedTab extends StatelessWidget {
           await openTournament(t.id);
           reload();
         },
+      );
+    },
+  );
+}
+
+class _CafesTab extends StatelessWidget {
+  const _CafesTab();
+  @override
+  Widget build(BuildContext context) => _AsyncList<Map<String, dynamic>>(
+    load: () => const CafeTournamentApi().mine(),
+    empty: const TMessage(
+      icon: PhosphorIconsBold.trophy,
+      title: 'No cafe tournaments yet',
+      subtitle: 'Enter one from a gaming cafe\'s page.',
+    ),
+    item: (raw, reload) {
+      final t = CafeTournament(raw);
+      final entry = CupEntry(raw);
+      final due = entry.due > 0 && !entry.removed && !t.isOver;
+      final flag = cupFlag(t.flag, canceled: t.canceled);
+      return InkWell(
+        onTap: () async {
+          await openCafeTournament(t.id);
+          reload();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: CT.card(),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(t.title, style: CT.headline(15)),
+                    Text(
+                      [
+                        if (entry.teamName.isNotEmpty) entry.teamName,
+                        ?t.hostedBy,
+                        fmtDateTime(t.startAt),
+                      ].join(' · '),
+                      style: CT.body(12.5),
+                    ),
+                    if (entry.removed)
+                      Text(
+                        'The cafe removed this entry',
+                        style: CT.body(12.5, color: CT.error),
+                      )
+                    else if (due)
+                      Text(
+                        'Pay ${money(entry.due)} at the cafe',
+                        style: CT.body(12.5, color: CT.gold),
+                      ),
+                  ],
+                ),
+              ),
+              if (flag != null) ...[const SizedBox(width: 8), flag],
+            ],
+          ),
+        ),
       );
     },
   );

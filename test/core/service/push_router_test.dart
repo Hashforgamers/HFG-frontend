@@ -96,6 +96,27 @@ void main() {
     );
   });
 
+  test('a cafe tournament push opens it; other sources do not', () {
+    expect(
+      _uri(
+        PushRouter.resolve({
+          'type': 'tournament',
+          'event_id': 'e1',
+          'source': 'cafe',
+        }),
+      ),
+      'hash://cup/e1',
+    );
+    expect(
+      PushRouter.resolve({'type': 'tournament', 'event_id': 'e1'}),
+      isA<PushNone>(),
+    );
+    expect(
+      PushRouter.resolve({'type': 'tournament', 'source': 'cafe'}),
+      isA<PushNone>(),
+    );
+  });
+
   test('tournament feed rows open the tournament; others do not', () {
     expect(
       _uri(

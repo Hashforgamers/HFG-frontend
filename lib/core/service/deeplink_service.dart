@@ -1,3 +1,7 @@
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_card.dart';
+import 'package:hash/app/modules/cafe_tournaments/cafe_tournament_models.dart';
+import 'package:hash/app/modules/tournaments/ui/tournament_widgets.dart'
+    show openLink;
 import 'package:hash/app/modules/arena/utils/open_cafe.dart';
 import 'package:hash/features/mini_games/snakes_ladders/snl_match_screen.dart';
 import 'package:hash/config/feature_flags.dart';
@@ -29,6 +33,7 @@ enum DeepLinkType {
   tournament,
   tournamentLeaderboard,
   tournamentMatch,
+  cup,
   host,
   cafe,
   game,
@@ -153,6 +158,7 @@ class DeepLinkService extends GetxController {
       _resourceTypes.containsKey(value) ||
       _standaloneTypes.containsKey(value) ||
       value == 'contest' ||
+      value == 'cup' ||
       value == 'shop';
   final AppLinks _appLinks;
   SharedPreferences? _preferences;
@@ -255,6 +261,14 @@ class DeepLinkService extends GetxController {
       }
       return out(DeepLinkType.tournament, id: tournamentId);
     }
+    // A cafe tournament: `cup/<id>`, or `cup/<id>?team_id=<team>` to join.
+    if (root == 'cup' && (id ?? '').isNotEmpty) {
+      return out(
+        DeepLinkType.cup,
+        id: id,
+        secondaryId: uri.queryParameters['team_id'],
+      );
+    }
     if (_resourceTypes.containsKey(root) && (id ?? '').isNotEmpty) {
       return out(_resourceTypes[root]!, id: id);
     }
@@ -287,7 +301,7 @@ class DeepLinkService extends GetxController {
     return switch (destination.type) {
       DeepLinkType.unknown => false,
       DeepLinkType.shop || DeepLinkType.teamInvite || DeepLinkType.game => true,
-      DeepLinkType.booking => true,
+      DeepLinkType.booking || DeepLinkType.cup => true,
       DeepLinkType.cafe => int.tryParse(destination.id ?? '') != null,
       final type => _routeFor(type) != AppRoutes.HOME,
     };
@@ -356,7 +370,8 @@ class DeepLinkService extends GetxController {
       }),
     );
     await _waitForApp();
-    if (!await _isLoggedIn()) {
+    // Cafe tournaments can be read signed out; entering asks to sign in.
+    if (destination.type != DeepLinkType.cup && !await _isLoggedIn()) {
       await storePendingLink(uri);
       if (Get.currentRoute != AppRoutes.LOGIN) {
         Get.offAllNamed(AppRoutes.LOGIN);
@@ -414,6 +429,21 @@ class DeepLinkService extends GetxController {
         await WidgetsBinding.instance.endOfFrame;
       }
       await openCafeById(cafeId);
+      return;
+    }
+    if (destination.type == DeepLinkType.cup) {
+      if (replaceStack) {
+        Get.offAllNamed(AppRoutes.HOME);
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      FeatureFlags.cafeTournamentsEnabled
+          ? await openCafeTournament(
+              destination.id!,
+              teamId: destination.secondaryId,
+            )
+          : await openLink(
+              cupLink(destination.id!, teamId: destination.secondaryId),
+            );
       return;
     }
     if (destination.type == DeepLinkType.booking) {
@@ -573,6 +603,7 @@ class DeepLinkService extends GetxController {
       // and `offer` previously pointed at '/contestPage' and '/offerPage',
       // neither of which is registered, so both landed on GetX's route-not-
       // found page.
+      case DeepLinkType.cup:
       case DeepLinkType.host:
       case DeepLinkType.cafe:
       case DeepLinkType.game:
