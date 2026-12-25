@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform, debugPrint, visibleForTesting;
+import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:get/get.dart';
@@ -594,8 +595,23 @@ class NotificationController extends GetxController {
 
   Future<void> _handleInitialMessage() async {
     final initialMessage = await _fm.getInitialMessage();
-    if (initialMessage == null) return;
-    _handleMessageNavigation(initialMessage, appState: 'cold_start');
+    if (initialMessage != null) {
+      _handleMessageNavigation(initialMessage, appState: 'cold_start');
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.iOS) return;
+    // iOS hands the push that started the app to SceneDelegate, which this
+    // firebase_messaging version can't read.
+    // shortcut: remove with firebase_messaging 16+, which supports scenes.
+    final data = await const MethodChannel(
+      'com.hfg.hash/launch_push',
+    ).invokeMapMethod<String, dynamic>('take');
+    if (data == null) return;
+    _handlePushData(
+      data,
+      appState: 'cold_start',
+      messageId: data['gcm.message_id']?.toString(),
+    );
   }
 
   static const _pushPayloadPrefix = 'push:';

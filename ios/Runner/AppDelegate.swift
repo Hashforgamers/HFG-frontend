@@ -9,6 +9,8 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, MessagingDelegate {
   private let metaAppEventsChannelName = "com.hfg.hash/meta_app_events"
+  /// Set by SceneDelegate when tapping a push started the app.
+  var launchPush: UNNotificationResponse?
 
   override func application(
     _ application: UIApplication,
@@ -25,12 +27,28 @@ import UserNotifications
     application.registerForRemoteNotifications()
     Messaging.messaging().delegate = self
 
-    let controller: FlutterViewController = window?.rootViewController as! FlutterViewController
-    let channel = FlutterMethodChannel(name: "pem_channel", binaryMessenger: controller.binaryMessenger)
+    // The window does not exist yet: UIKit creates it later, with the scene.
+    // Plugins must still register here, not in didInitializeImplicitFlutterEngine:
+    // firebase_messaging sets itself up from the didFinishLaunching notification.
+    let messenger = registrar(forPlugin: "HashAppChannels")!.messenger()
+    let channel = FlutterMethodChannel(name: "pem_channel", binaryMessenger: messenger)
     let metaChannel = FlutterMethodChannel(
       name: metaAppEventsChannelName,
-      binaryMessenger: controller.binaryMessenger
+      binaryMessenger: messenger
     )
+    let launchPushChannel = FlutterMethodChannel(
+      name: "com.hfg.hash/launch_push",
+      binaryMessenger: messenger
+    )
+
+    launchPushChannel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "take" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(self?.launchPush?.notification.request.content.userInfo)
+      self?.launchPush = nil
+    }
 
     channel.setMethodCallHandler { [weak self] (call, result) in
       switch call.method {
@@ -148,20 +166,15 @@ import UserNotifications
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    // Dart collects the push that started the app over launch_push. Forwarding
+    // it too would send it before Dart listens, or open the screen twice.
+    if response == launchPush {
+      completionHandler()
+      return
+    }
     // Forward taps to the Flutter plugins (firebase_messaging,
     // flutter_local_notifications); without this no tap reaches Dart.
     super.userNotificationCenter(center, didReceive: response, withCompletionHandler: completionHandler)
-  }
-
-  override func application(
-    _ app: UIApplication,
-    open url: URL,
-    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
-  ) -> Bool {
-    if ApplicationDelegate.shared.application(app, open: url, options: options) {
-      return true
-    }
-    return super.application(app, open: url, options: options)
   }
 
   private func readPemFile(named: String, withExtension: String) -> String? {
@@ -174,5 +187,48 @@ import UserNotifications
       }
     }
     return nil
+  }
+}
+
+class SceneDelegate: FlutterSceneDelegate {
+  override func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    let appDelegate = UIApplication.shared.delegate as? AppDelegate
+    if let response = connectionOptions.notificationResponse,
+      response.notification.request.content.userInfo["gcm.message_id"] != nil
+    {
+      appDelegate?.launchPush = response
+    }
+
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+
+    // Some SDKs still look the window up on the app delegate.
+    appDelegate?.window = window
+
+    // UIKit delivers links that start the app only here, and app_links only
+    // understands the "opened while running" callbacks.
+    if !connectionOptions.urlContexts.isEmpty {
+      self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+    }
+    for activity in connectionOptions.userActivities {
+      self.scene(scene, continue: activity)
+    }
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    let unhandled = URLContexts.filter { context in
+      !ApplicationDelegate.shared.application(
+        UIApplication.shared,
+        open: context.url,
+        sourceApplication: context.options.sourceApplication,
+        annotation: context.options.annotation
+      )
+    }
+    if !unhandled.isEmpty {
+      super.scene(scene, openURLContexts: unhandled)
+    }
   }
 }
