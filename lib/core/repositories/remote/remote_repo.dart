@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:hash/app/modules/arena/models/app_offer.dart';
 import 'package:hash/app/modules/cafe_play/data/cafe_play_api.dart';
 import 'package:hash/app/modules/cafe_play/models/cafe_play_models.dart';
 import 'package:hash/app/modules/game_pass/model/get_vendor_passes_model.dart';
@@ -729,6 +730,22 @@ class RemoteRepo implements RemoteRepoInterface {
       return Map<String, dynamic>.from(data);
     }
     throw Exception('Pricing unavailable (${response.statusCode})');
+  }
+
+  @override
+  Future<AppOffer?> fetchLiveAppOffer(int vendorId) async {
+    try {
+      // Quiet: noAuth() swaps headers on the client that signed-in calls share.
+      final response = await networkProvider.noAuthQuiet().get(
+        ApiEndpoints.liveAppOffer(vendorId),
+      );
+      final data = response.data;
+      return data is Map ? AppOffer.fromJson(data['offer']) : null;
+    } catch (e) {
+      // Only a label: it must never get in the way of a booking.
+      AppLogger.d('App offer unavailable: $e');
+      return null;
+    }
   }
 
   @override

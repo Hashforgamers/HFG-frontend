@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:hash/app/modules/arena/models/app_offer.dart';
 import 'package:hash/app/modules/chat/models/chat_user_model.dart';
 import 'package:intl/intl.dart';
 import 'package:shimmer/shimmer.dart';
@@ -14,6 +15,7 @@ import 'package:hash/core/service/segment_sdk_service.dart';
 import 'package:hash/core/service/fb_events_service.dart';
 import 'package:hash/core/service/analytics_service.dart';
 import 'booking_design.dart';
+import 'booking_summary/booking_bill.dart';
 import 'booking_summary_screen.dart';
 import 'booking_pricing_sheet.dart';
 import 'package:hash/core/localization/app_region.dart';
@@ -35,6 +37,9 @@ class BookingScreen extends StatefulWidget {
   /// Game-specific rate card picked before this screen (e.g. GTA 6); null = standard.
   final Map<String, dynamic>? pricingCard;
 
+  /// The cafe's app-only offer, once it has loaded.
+  final Rxn<AppOffer>? appOffer;
+
   /// Offers a switch to a squad booking from the app bar; null hides it.
   final Future<void> Function()? onSquadTap;
 
@@ -51,6 +56,7 @@ class BookingScreen extends StatefulWidget {
     this.closedToday = false,
     this.selectedSquadMembers = const <ChatUserModel>[],
     this.pricingCard,
+    this.appOffer,
     this.onSquadTap,
   });
 
@@ -75,6 +81,10 @@ class _BookingScreenState extends State<BookingScreen>
   bool _isOpeningSummary = false;
   Map<String, dynamic>? _pricingEstimate;
 
+  /// The day and slots [_pricingEstimate] was priced for.
+  String? _estimateSelection;
+  Worker? _selectionWorker;
+
   /// The first day this cafe can be booked for.
   DateTime get _firstDay {
     final today = DateTime.now();
@@ -96,15 +106,22 @@ class _BookingScreenState extends State<BookingScreen>
       gameId: widget.gameId,
       date: selectedDate,
     );
-    _loadPricingEstimate();
-    WidgetsBinding.instance.addObserver(this);
-
     // Clear any previous selections when entering the screen
     controller.clearSelectedSlots();
+    _loadPricingEstimate();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.isSquadBooking) {
+      _selectionWorker = debounce(
+        controller.selectedSlots,
+        (_) => _loadPricingEstimate(),
+        time: const Duration(milliseconds: 300),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _selectionWorker?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -293,13 +310,6 @@ class _BookingScreenState extends State<BookingScreen>
     return type;
   }
 
-  Map<String, dynamic>? get _pricingEngine {
-    final raw = _pricingEstimate?['pricing_engine'];
-    if (raw is Map<String, dynamic>) return raw;
-    if (raw is Map) return Map<String, dynamic>.from(raw);
-    return null;
-  }
-
   Map<String, dynamic>? get _squadDetailsEstimate {
     final raw = _pricingEstimate?['squad_details'];
     if (raw is Map<String, dynamic>) return raw;
@@ -313,8 +323,21 @@ class _BookingScreenState extends State<BookingScreen>
     return double.tryParse(value.toString()) ?? 0;
   }
 
+  /// Every console picks the same times, so each slot is listed once.
+  List<int> get _selectedSlotIds => {
+    for (final indices in controller.selectedSlots.values)
+      for (final i in indices)
+        if (i < controller.slots.length)
+          _asDouble(
+            controller.slots[i]['slot_id'] ?? controller.slots[i]['id'],
+          ).toInt(),
+  }.toList()..sort();
+
+  String get _selectionKey => '$selectedDate:$_selectedSlotIds';
+
   Future<void> _loadPricingEstimate() async {
-    if (!widget.isSquadBooking) return;
+    if (!widget.isSquadBooking || !mounted) return;
+    final selection = _selectionKey;
     setState(() {
       _isLoadingPricingEstimate = true;
     });
@@ -325,18 +348,23 @@ class _BookingScreenState extends State<BookingScreen>
         consoleType: _normalizedConsoleType,
         squadEnabled: widget.isSquadBooking,
         playerCount: _requiredSelectionCount,
+        bookDate:
+            '${selectedDate.substring(0, 4)}-${selectedDate.substring(4, 6)}-${selectedDate.substring(6, 8)}',
+        slotIds: _selectedSlotIds,
       );
-      if (!mounted) return;
+      // A slower reply for an earlier selection must not replace this one.
+      if (!mounted || selection != _selectionKey) return;
       setState(() {
         _pricingEstimate = estimate;
+        _estimateSelection = selection;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || selection != _selectionKey) return;
       setState(() {
         _pricingEstimate = null;
       });
     } finally {
-      if (mounted) {
+      if (mounted && selection == _selectionKey) {
         setState(() {
           _isLoadingPricingEstimate = false;
         });
@@ -629,6 +657,7 @@ class _BookingScreenState extends State<BookingScreen>
   }
 
   Widget buildSlotList() {
+    final offer = widget.appOffer?.value;
     final visibleSlotIndices = _getVisibleSlotIndices();
     final isCurrentDate =
         selectedDate == DateFormat('yyyyMMdd').format(DateTime.now());
@@ -686,7 +715,7 @@ class _BookingScreenState extends State<BookingScreen>
             itemBuilder: (context, index) {
               final originalIndex = visibleSlotIndices[index];
               final slot = controller.slots[originalIndex];
-              return buildSlotItem(slot, originalIndex);
+              return buildSlotItem(slot, originalIndex, offer);
             },
           ),
         ),
@@ -704,7 +733,7 @@ class _BookingScreenState extends State<BookingScreen>
     }
   }
 
-  Widget buildSlotItem(Map<String, dynamic> slot, int index) {
+  Widget buildSlotItem(Map<String, dynamic> slot, int index, AppOffer? offer) {
     // Get the number of available PCs for this slot with fallback
     final int availablePCs =
         slot['available_slot'] ??
@@ -780,6 +809,20 @@ class _BookingScreenState extends State<BookingScreen>
                     ),
                   ),
                 ),
+                if (offer != null &&
+                    offer.isLive &&
+                    offer.covers(
+                      selectedDate,
+                      startTime,
+                      '${slot['end_time']}',
+                    )) ...[
+                  BookingStatusPill(
+                    label: offer.label,
+                    tone: BookingPillTone.accent,
+                    dense: true,
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 BookingStatusPill(
                   label: !isApiAvailable
                       ? 'Sold out'
@@ -981,32 +1024,30 @@ class _BookingScreenState extends State<BookingScreen>
           .toSet()
           .length;
 
-      // Calculate total price based on actual slot prices
-      double totalPrice = 0.0;
-      final pricingEngine = _pricingEngine;
-      final estimatedPerSlotTotal = _asDouble(
-        pricingEngine?['estimated_final_amount'],
-      );
-      if (widget.isSquadBooking &&
-          estimatedPerSlotTotal > 0 &&
-          selectedTimeBlockCount > 0) {
-        totalPrice = estimatedPerSlotTotal * selectedTimeBlockCount;
-      } else {
-        controller.selectedSlots.forEach((pcIndex, timeIndices) {
-          for (var timeIndex in timeIndices) {
-            if (timeIndex < controller.slots.length) {
-              final slot = controller.slots[timeIndex];
-              totalPrice += _slotPrice(slot) ?? 0;
-            }
+      double listedPrice = 0.0;
+      controller.selectedSlots.forEach((pcIndex, timeIndices) {
+        for (var timeIndex in timeIndices) {
+          if (timeIndex < controller.slots.length) {
+            final slot = controller.slots[timeIndex];
+            listedPrice += _slotPrice(slot) ?? 0;
           }
-        });
-      }
+        }
+      });
+      // Same bill as the summary screen; list prices until the squad estimate
+      // for exactly these slots is in.
+      final bill = bookingBill(
+        estimate: totalSelectedSlots > 0 && _estimateSelection == _selectionKey
+            ? _pricingEstimate ?? const {}
+            : const {},
+        timeBlocks: selectedTimeBlockCount,
+        listedSlots: listedPrice,
+        food: 0,
+        voucherPercent: 0,
+      );
+      double totalPrice = bill.total;
       final card = widget.pricingCard;
       final cardTotal = card == null ? null : _gameCardTotal(card);
       if (cardTotal != null) totalPrice = cardTotal;
-      final estimatedDiscountPerSlot = _asDouble(
-        pricingEngine?['squad_discount_amount'],
-      );
 
       return BookingBottomBar(
         child: Column(
@@ -1052,10 +1093,10 @@ class _BookingScreenState extends State<BookingScreen>
                 ),
                 if (widget.isSquadBooking &&
                     !_isLoadingPricingEstimate &&
-                    estimatedDiscountPerSlot > 0)
+                    bill.squadDiscount > 0)
                   BookingStatusPill(
                     label:
-                        'Save ${Money.symbol}${estimatedDiscountPerSlot.toStringAsFixed(estimatedDiscountPerSlot % 1 == 0 ? 0 : 1)}/slot',
+                        'Save ${Money.symbol}${bill.squadDiscount.toStringAsFixed(bill.squadDiscount % 1 == 0 ? 0 : 1)}',
                     tone: BookingPillTone.success,
                     icon: Icons.savings_rounded,
                     dense: true,

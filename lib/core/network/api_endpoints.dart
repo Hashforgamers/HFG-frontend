@@ -66,6 +66,11 @@ class ApiEndpoints {
   // Dashboard Service
   static String get dashboardBaseUrl => FlavorConfig.getBaseUrl('dashboard');
 
+  // The cafe's running app-only offer. Never add X-HFG-Channel, Origin or
+  // X-Client-Source headers to booking calls: the app would lose the offer.
+  static String liveAppOffer(int vendorId) =>
+      '$bookingBaseUrl/api/vendor/$vendorId/app-offers/live';
+
   // Payment methods the cafe accepts (dashboard switches); never cached.
   static String vendorPaymentMethods(int vendorId) =>
       '$bookingBaseUrl/api/vendor/$vendorId/payment-methods';

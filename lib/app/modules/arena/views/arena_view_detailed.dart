@@ -17,6 +17,8 @@ import 'package:hash/app/modules/chat/models/chat_user_model.dart';
 import 'package:hash/app/modules/chat/services/chat_service.dart';
 import 'package:hash/app/modules/game_pass/model/get_vendor_passes_model.dart';
 import 'package:hash/app/modules/game_pass/widgets/game_pass_widget.dart';
+import 'package:hash/app/modules/arena/models/app_offer.dart';
+import 'package:hash/app/modules/arena/views/arena_detail/app_offer_banner.dart';
 import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_consoles_section.dart';
 import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_header.dart';
 import 'package:hash/app/modules/arena/views/arena_detail/arena_detail_info_section.dart';
@@ -30,6 +32,7 @@ import 'package:hash/core/service/segment_sdk_service.dart';
 import 'package:hash/core/service/fb_events_service.dart';
 import 'package:hash/core/service/funnel_notification_service.dart';
 import 'package:hash/core/service/analytics_service.dart';
+import 'package:hash/core/repositories/remote/remote_repo_interface.dart';
 import 'package:hash/core/service_locator.dart';
 import 'package:hash/utils/widgets/bounce_tap_widget.dart';
 import 'package:hash/utils/widgets/food_image.dart';
@@ -90,6 +93,9 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
   final Set<String> _activeModalGuards = <String>{};
   int _selectedPassTabIndex = 0;
 
+  /// Rx because the slot screen can open before the offer has loaded.
+  final Rxn<AppOffer> _appOffer = Rxn<AppOffer>();
+
   @override
   void initState() {
     super.initState();
@@ -102,6 +108,9 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
     );
     _gamesController.fetchGames(widget.vendorId, forceRefresh: false);
     _gamesController.fetchPasses(widget.vendorId, forceRefresh: false);
+    locator<RemoteRepoInterface>()
+        .fetchLiveAppOffer(widget.vendorId)
+        .then((offer) => _appOffer.value = offer);
 
     // Track cafe images viewed event
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1686,6 +1695,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
                       );
                     }),
                     sectionGap,
+                    Obx(() => AppOfferBanner(offer: _appOffer.value)),
                     ArenaDetailConsolesSection(
                       isLoading: _gamesController.isLoading,
                       games: _gamesController.games,
@@ -1825,6 +1835,7 @@ class _ArenaDetailViewState extends State<ArenaDetailView> {
               vendorId: widget.vendorId,
               cartItems: cartItems ?? [],
               pricingCard: pricingCard!.isEmpty ? null : pricingCard,
+              appOffer: _appOffer,
               isSquadBooking: isSquad,
               requiredConsoleCount: party?.requiredConsoleCount ?? 1,
               selectedSquadMembers:

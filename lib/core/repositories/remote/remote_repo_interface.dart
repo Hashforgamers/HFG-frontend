@@ -1,3 +1,4 @@
+import 'package:hash/app/modules/arena/models/app_offer.dart';
 import 'package:hash/app/modules/game_pass/model/vendor_passes_response.dart';
 import 'package:hash/core/repositories/model/booking_model.dart';
 import 'package:hash/core/repositories/model/capture_payment_model.dart';
@@ -64,6 +65,9 @@ abstract class RemoteRepoInterface {
   });
 
   Future<Map<String, dynamic>> fetchVendorPricing(int vendorId);
+
+  /// The cafe's running app-only offer; null when there is none or it fails.
+  Future<AppOffer?> fetchLiveAppOffer(int vendorId);
 
   Future<Map<String, dynamic>> fetchBookingPricingEstimate({
     required int vendorId,
